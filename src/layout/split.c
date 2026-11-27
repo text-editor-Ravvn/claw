@@ -8,9 +8,15 @@
 #include "editor.h"
 #include "terminal.h"
 #include "render.h"
+#include "layout.h"
 
 __attribute__((weak)) void renderForceClear(void)
 {
+}
+
+__attribute__((weak)) int layoutIsStatusBarVisible(void)
+{
+    return 1;
 }
 
 SplitLayout splitLayout = {0};
@@ -28,11 +34,12 @@ void splitInit(void)
 void splitUpdateDimensions(int screenRows, int screenCols)
 {
     int termRows = terminalIsActive() ? integratedTerminal.height : 0;
-    int editRows = screenRows - 2 - termRows;
-    if (editRows < 2)
-        editRows = 2;
-    if (screenCols < 4)
-        screenCols = 4;
+    int bottomRows = layoutIsStatusBarVisible() ? 2 : 1;
+    int editRows = screenRows - bottomRows - termRows;
+    if (editRows < 1)
+        editRows = 1;
+    if (screenCols < 1)
+        screenCols = 1;
 
     if (splitLayout.mode == SPLIT_NONE)
     {
@@ -363,11 +370,15 @@ void splitSwitchPane(void)
             cursor.x = rowLen;
         if (cursor.x < 0)
             cursor.x = 0;
+        if (viewport.rowOffset >= buffer.numRows)
+            viewport.rowOffset = buffer.numRows - 1;
     }
     else
     {
         cursor.x = 0;
         cursor.y = 0;
+        viewport.rowOffset = 0;
+        viewport.colOffset = 0;
     }
 
     if (viewport.rowOffset < 0)

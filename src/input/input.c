@@ -1,9 +1,22 @@
 #include <stdio.h>
+#include <ctype.h>
+#include <errno.h>
 #include <unistd.h>
 #include <sys/select.h>
 #include <string.h>
 #include "input.h"
 
+static int bracketedPasteActive = 0;
+
+int pasteIsActive(void)
+{
+    return bracketedPasteActive;
+}
+
+void pasteSetState(int active)
+{
+    bracketedPasteActive = active;
+}
 
 KeyEvent decodeKeyChar(char c)
 {
@@ -58,6 +71,7 @@ KeyEvent decodeKeyChar(char c)
         return event;
     }
 
+    /* Ctrl+` (NUL) for CMD_TERMINAL_TOGGLE; Ctrl+Space uses modifyOtherKeys/CSI u */
     if (c == 0)
     {
         event.key = '`';
@@ -72,6 +86,14 @@ KeyEvent decodeKeyChar(char c)
         return event;
     }
 
+    /* Ctrl+] (GS) */
+    if (c == 29)
+    {
+        event.key = ']';
+        event.modifiers = MOD_CTRL;
+        return event;
+    }
+
     if (c == 31)
     {
         event.key = '-';
@@ -80,272 +102,418 @@ KeyEvent decodeKeyChar(char c)
     }
 
     /*
-     * Normal printable character
+     * Normal printable / multi-byte character
      */
     event.key = (unsigned char)c;
     return event;
 }
 
+static int readByteWithTimeout(char *out, int timeoutMs)
+{
+    fd_set set;
+    struct timeval tv;
+    int ready;
+
+    do
+    {
+        FD_ZERO(&set);
+        FD_SET(STDIN_FILENO, &set);
+        tv.tv_sec = timeoutMs / 1000;
+        tv.tv_usec = (timeoutMs % 1000) * 1000;
+        ready = select(STDIN_FILENO + 1, &set, NULL, NULL, &tv);
+    } while (ready == -1 && errno == EINTR);
+
+    if (ready <= 0)
+        return 0;
+
+    ssize_t n;
+    do
+    {
+        n = read(STDIN_FILENO, out, 1);
+    } while (n == -1 && errno == EINTR);
+
+    return (n == 1) ? 1 : 0;
+}
+
+static int decodeCsiModifier(int mod)
+{
+    if (mod < 2)
+        return 0;
+    int bits = mod - 1;
+    int m = 0;
+    if (bits & 1) m |= MOD_SHIFT;
+    if (bits & 2) m |= MOD_ALT;
+    if (bits & 4) m |= MOD_CTRL;
+    return m;
+}
+
+static KeyEvent withExtraAlt(KeyEvent ev, int extraAlt)
+{
+    if (extraAlt && ev.key > 0)
+        ev.modifiers |= MOD_ALT;
+    return ev;
+}
+
+static KeyEvent normalizeCodeKey(int code, int m, int extraAlt)
+{
+    KeyEvent ev = { 0, 0 };
+    if (code == '\n')
+        code = '\r';
+    if (code == 8)
+        code = 127;
+    if ((m & MOD_SHIFT) && code >= 'A' && code <= 'Z')
+        code = tolower((unsigned char)code);
+    if (code == '\t' && m == MOD_SHIFT)
+    {
+        ev.key = BACKTAB;
+        ev.modifiers = 0;
+    }
+    else
+    {
+        ev.key = code;
+        ev.modifiers = m;
+    }
+    return withExtraAlt(ev, extraAlt);
+}
+
+static int mapTildeKey(int num)
+{
+    switch (num)
+    {
+        case 1:
+        case 7:  return HOME_KEY;
+        case 2:  return INSERT_KEY;
+        case 3:  return DELETE_KEY;
+        case 4:
+        case 8:  return END_KEY;
+        case 5:  return PAGE_UP;
+        case 6:  return PAGE_DOWN;
+        case 11: return KEY_F1;
+        case 12: return KEY_F2;
+        case 13: return KEY_F3;
+        case 14: return KEY_F4;
+        case 15: return KEY_F5;
+        case 17: return KEY_F6;
+        case 18: return KEY_F7;
+        case 19: return KEY_F8;
+        case 20: return KEY_F9;
+        case 21: return KEY_F10;
+        case 23: return KEY_F11;
+        case 24: return KEY_F12;
+        default: return 0;
+    }
+}
+
+static int mapCsiFinalKey(char ch)
+{
+    switch (ch)
+    {
+        case 'A': return ARROW_UP;
+        case 'B': return ARROW_DOWN;
+        case 'C': return ARROW_RIGHT;
+        case 'D': return ARROW_LEFT;
+        case 'H': return HOME_KEY;
+        case 'F': return END_KEY;
+        case 'P': return KEY_F1;
+        case 'Q': return KEY_F2;
+        case 'R': return KEY_F3;
+        case 'S': return KEY_F4;
+        default:  return 0;
+    }
+}
+
 KeyEvent readKey(void)
 {
     KeyEvent event;
-
     event.key = 0;
     event.modifiers = 0;
 
     char c;
-
-    if (read(STDIN_FILENO, &c, 1) != 1)
+    ssize_t n = read(STDIN_FILENO, &c, 1);
+    if (n == -1 && errno == EINTR)
+    {
+        /* Signal wakeup (e.g. SIGWINCH): return no-op so caller can redraw. */
         return event;
+    }
+    if (n <= 0)
+    {
+        event.key = -1;
+        return event;
+    }
 
     if (c == '\x1b')
     {
-        fd_set set;
-        struct timeval tv;
+        char seq[32];
 
-        FD_ZERO(&set);
-        FD_SET(STDIN_FILENO, &set);
-
-        tv.tv_sec = 0;
-        tv.tv_usec = 30000;
-
-        int ready =
-            select(
-                STDIN_FILENO + 1,
-                &set,
-                NULL,
-                NULL,
-                &tv
-            );
-
-        if (ready == 0)
+        if (!readByteWithTimeout(&seq[0], 30))
         {
             event.key = 27;
             return event;
         }
 
-        char seq[32];
-
-        if (read(STDIN_FILENO, &seq[0], 1) != 1)
+        /* ESC followed by another ESC (e.g. Alt + escape sequence) */
+        int extraAlt = 0;
+        if (seq[0] == '\x1b')
         {
-            event.key = 27;
-            return event;
+            extraAlt = 1;
+            if (!readByteWithTimeout(&seq[0], 30))
+            {
+                event.key = 27;
+                return event;
+            }
+        }
+
+        /* SS3 sequence (\033O...) for keypad / function keys */
+        if (seq[0] == 'O')
+        {
+            if (readByteWithTimeout(&seq[1], 30))
+            {
+                int target = mapCsiFinalKey(seq[1]);
+                if (target != 0)
+                {
+                    event.key = target;
+                    return withExtraAlt(event, extraAlt);
+                }
+                if (seq[1] >= 'a' && seq[1] <= 'd')
+                {
+                    event.key = mapCsiFinalKey((char)('A' + (seq[1] - 'a')));
+                    event.modifiers = MOD_CTRL;
+                    return withExtraAlt(event, extraAlt);
+                }
+            }
+            event.key = 'O';
+            event.modifiers = MOD_ALT;
+            return withExtraAlt(event, extraAlt);
+        }
+
+        /* OSC sequence (\033]...) vs Alt+] */
+        if (seq[0] == ']')
+        {
+            char next;
+            if (readByteWithTimeout(&next, 10))
+            {
+                if (next >= '0' && next <= '9')
+                {
+                    char prev = next;
+                    char ch;
+                    while (readByteWithTimeout(&ch, 20))
+                    {
+                        if (ch == '\x07' || (prev == '\x1b' && ch == '\\'))
+                            break;
+                        prev = ch;
+                    }
+                    return readKey();
+                }
+            }
+            event.key = ']';
+            event.modifiers = MOD_ALT;
+            return withExtraAlt(event, extraAlt);
         }
 
         /* ALT + key */
         if (seq[0] != '[')
         {
-            event.key = seq[0];
+            unsigned char uc = (unsigned char)seq[0];
+            if (uc >= 'A' && uc <= 'Z')
+            {
+                event.key = tolower(uc);
+                event.modifiers = MOD_ALT | MOD_SHIFT;
+                return withExtraAlt(event, extraAlt);
+            }
+            if ((uc >= 1 && uc <= 26) || uc == 0 || uc == 28 ||
+                uc == 29 || uc == 31 || uc == 127 || uc == 8 || uc == '\t')
+            {
+                event = decodeKeyChar((char)uc);
+                event.modifiers |= MOD_ALT;
+                return withExtraAlt(event, extraAlt);
+            }
+            event.key = uc;
             event.modifiers = MOD_ALT;
-            return event;
+            return withExtraAlt(event, extraAlt);
         }
 
-        int len = 1;
-
-        while (len < (int)sizeof(seq) - 1)
+        /* CSI sequence (\033[...) */
+        if (!readByteWithTimeout(&seq[1], 30))
         {
-            if (read(STDIN_FILENO, &seq[len], 1) != 1)
-                break;
+            event.key = '[';
+            event.modifiers = MOD_ALT;
+            return withExtraAlt(event, extraAlt);
+        }
 
-            if (
-                (seq[len] >= 'A' && seq[len] <= 'Z') ||
-                (seq[len] >= 'a' && seq[len] <= 'z') ||
-                seq[len] == '~'
-            )
+        /* X10 mouse event (\033[M + 3 payload bytes) */
+        if (seq[1] == 'M')
+        {
+            char mouse[3];
+            for (int i = 0; i < 3; i++)
+                readByteWithTimeout(&mouse[i], 20);
+            return readKey();
+        }
+
+        int len = 2;
+        if (!(seq[1] >= 0x40 && seq[1] <= 0x7E))
+        {
+            while (len < (int)sizeof(seq) - 1)
             {
-                len++;
-                break;
+                if (!readByteWithTimeout(&seq[len], 30))
+                    break;
+
+                char ch = seq[len++];
+                if (ch >= 0x40 && ch <= 0x7E)
+                    break;
             }
 
-            len++;
+            /* Drain overlong CSI sequences (>31 bytes) cleanly. */
+            if (len == (int)sizeof(seq) - 1 &&
+                !(seq[len - 1] >= 0x40 && seq[len - 1] <= 0x7E))
+            {
+                char dump;
+                while (readByteWithTimeout(&dump, 10))
+                {
+                    if (dump >= 0x40 && dump <= 0x7E)
+                        break;
+                }
+            }
         }
 
         seq[len] = '\0';
 
-        /* CSI 27 ; <mod> ; <code> ~ (modifyOtherKeys) */
-        int code = 0, mod = 0;
-        if (sscanf(seq, "[27;%d;%d~", &mod, &code) == 2)
+        /* Bracketed paste mode start / end */
+        if (strcmp(seq, "[200~") == 0)
         {
-            int m = 0;
-            if (mod == 2) m = MOD_SHIFT;
-            else if (mod == 3) m = MOD_ALT;
-            else if (mod == 5) m = MOD_CTRL;
-            else if (mod == 6) m = MOD_CTRL | MOD_SHIFT;
-            event.key = code;
-            event.modifiers = m;
-            return event;
+            pasteSetState(1);
+            return readKey();
         }
+
+        if (strcmp(seq, "[201~") == 0)
+        {
+            pasteSetState(0);
+            return readKey();
+        }
+
+        /* SGR mouse event (\033[<...M / m) */
+        if (seq[1] == '<' && (seq[len - 1] == 'M' || seq[len - 1] == 'm'))
+            return readKey();
+
+        int code = 0, mod = 0, consumed = 0;
+
+        /* CSI 27 ; <mod> ; <code> ~ (modifyOtherKeys) */
+        if (sscanf(seq, "[27;%d;%d~%n", &mod, &code, &consumed) == 2 && consumed == len)
+            return normalizeCodeKey(code, decodeCsiModifier(mod), extraAlt);
 
         /* CSI <code> ; <mod> u (kitty / CSI u) */
-        if (sscanf(seq, "[%d;%du", &code, &mod) == 2)
-        {
-            int m = 0;
-            if (mod == 2) m = MOD_SHIFT;
-            else if (mod == 3) m = MOD_ALT;
-            else if (mod == 5) m = MOD_CTRL;
-            else if (mod == 6) m = MOD_CTRL | MOD_SHIFT;
-            event.key = code;
-            event.modifiers = m;
-            return event;
-        }
+        if (sscanf(seq, "[%d;%du%n", &code, &mod, &consumed) == 2 && consumed == len)
+            return normalizeCodeKey(code, decodeCsiModifier(mod), extraAlt);
+
+        /* CSI <code> u (unmodified CSI u) */
+        if (sscanf(seq, "[%du%n", &code, &consumed) == 1 && consumed == len)
+            return normalizeCodeKey(code, 0, extraAlt);
 
         /* CSI 1 ; <mod> I (Tab with modifiers) */
-        if (sscanf(seq, "[1;%dI", &mod) == 1)
+        if (sscanf(seq, "[1;%dI%n", &mod, &consumed) == 1 && consumed == len)
         {
-            int m = (mod == 5) ? MOD_CTRL : (mod == 6 ? (MOD_CTRL | MOD_SHIFT) : 0);
-            event.key = '\t';
-            event.modifiers = m;
-            return event;
+            int m = decodeCsiModifier(mod);
+            if (m == MOD_SHIFT)
+            {
+                event.key = BACKTAB;
+                event.modifiers = 0;
+            }
+            else
+            {
+                event.key = '\t';
+                event.modifiers = m;
+            }
+            return withExtraAlt(event, extraAlt);
         }
 
         /* CSI 1 ; <mod> Z (Backtab with modifiers) */
-        if (sscanf(seq, "[1;%dZ", &mod) == 1)
+        if (sscanf(seq, "[1;%dZ%n", &mod, &consumed) == 1 && consumed == len)
         {
-            int m = (mod == 5) ? MOD_CTRL : (mod == 6 ? (MOD_CTRL | MOD_SHIFT) : MOD_SHIFT);
-            event.key = '\t';
-            event.modifiers = m;
-            return event;
+            int m = decodeCsiModifier(mod) | MOD_SHIFT;
+            if (m == MOD_SHIFT)
+            {
+                event.key = BACKTAB;
+                event.modifiers = 0;
+            }
+            else
+            {
+                event.key = '\t';
+                event.modifiers = m;
+            }
+            return withExtraAlt(event, extraAlt);
         }
 
-        /* Plain arrows */
-
-        if (strcmp(seq, "[A") == 0)
+        /* Tilde sequences: CSI <num> ; <mod> ~ or CSI <num> ~ */
+        int num = 0;
+        mod = 1;
+        consumed = 0;
+        if ((sscanf(seq, "[%d;%d~%n", &num, &mod, &consumed) == 2 && consumed == len) ||
+            (sscanf(seq, "[%d~%n", &num, &consumed) == 1 && consumed == len && (mod = 1)))
         {
-            event.key = ARROW_UP;
-            return event;
-        }
-
-        if (strcmp(seq, "[B") == 0)
-        {
-            event.key = ARROW_DOWN;
-            return event;
-        }
-
-        if (strcmp(seq, "[C") == 0)
-        {
-            event.key = ARROW_RIGHT;
-            return event;
-        }
-
-        if (strcmp(seq, "[D") == 0)
-        {
-            event.key = ARROW_LEFT;
-            return event;
-        }
-
-        /* Page Up / Page Down */
-        if (strcmp(seq, "[5~") == 0)
-        {
-            event.key = PAGE_UP;
-            return event;
-        }
-
-        if (strcmp(seq, "[6~") == 0)
-        {
-            event.key = PAGE_DOWN;
-            return event;
-        }
-
-        /* Delete */
-
-        if (strcmp(seq, "[3~") == 0)
-        {
-            event.key = DELETE_KEY;
-            return event;
-        }
-
-        /* Shift-Tab (backtab) */
-
-        if (strcmp(seq, "[Z") == 0)
-        {
-            event.key = BACKTAB;
-            return event;
-        }
-
-        /* Home */
-
-        if (strcmp(seq, "[H") == 0)
-        {
-            event.key = HOME_KEY;
-            return event;
-        }
-
-        /* End */
-
-        if (strcmp(seq, "[F") == 0)
-        {
-            event.key = END_KEY;
-            return event;
-        }
-
-        /* Function Keys F1 - F12 */
-        int fNum = 0, fMod = 0;
-        if (sscanf(seq, "[%d;%d~", &fNum, &fMod) == 2 || sscanf(seq, "[%d~", &fNum) >= 1)
-        {
-            int m = 0;
-            if (fMod == 2) m = MOD_SHIFT;
-            else if (fMod == 3) m = MOD_ALT;
-            else if (fMod == 5) m = MOD_CTRL;
-            else if (fMod == 6) m = MOD_CTRL | MOD_SHIFT;
-
-            int targetKey = 0;
-            if (fNum == 11) targetKey = KEY_F1;
-            else if (fNum == 12) targetKey = KEY_F2;
-            else if (fNum == 13) targetKey = KEY_F3;
-            else if (fNum == 14) targetKey = KEY_F4;
-            else if (fNum == 15) targetKey = KEY_F5;
-            else if (fNum == 17) targetKey = KEY_F6;
-            else if (fNum == 18) targetKey = KEY_F7;
-            else if (fNum == 19) targetKey = KEY_F8;
-            else if (fNum == 20) targetKey = KEY_F9;
-            else if (fNum == 21) targetKey = KEY_F10;
-            else if (fNum == 23) targetKey = KEY_F11;
-            else if (fNum == 24) targetKey = KEY_F12;
-
+            int targetKey = mapTildeKey(num);
             if (targetKey != 0)
             {
                 event.key = targetKey;
-                event.modifiers = m;
-                return event;
+                event.modifiers = decodeCsiModifier(mod);
+                return withExtraAlt(event, extraAlt);
             }
         }
-        if (strcmp(seq, "OP") == 0 || strcmp(seq, "[11~") == 0) { event.key = KEY_F1; return event; }
-        if (strcmp(seq, "OQ") == 0 || strcmp(seq, "[12~") == 0) { event.key = KEY_F2; return event; }
-        if (strcmp(seq, "OR") == 0 || strcmp(seq, "[13~") == 0) { event.key = KEY_F3; return event; }
-        if (strcmp(seq, "OS") == 0 || strcmp(seq, "[14~") == 0) { event.key = KEY_F4; return event; }
 
-        int modifiers = 0;
-
-        if (strstr(seq, ";2"))
-            modifiers |= MOD_SHIFT;
-
-        if (strstr(seq, ";3"))
-            modifiers |= MOD_ALT;
-
-        if (strstr(seq, ";5"))
-            modifiers |= MOD_CTRL;
-
-        switch (seq[len - 1])
+        /* rxvt Ctrl+Arrow: [5A..[5D */
+        char ch = '\0';
+        consumed = 0;
+        if (sscanf(seq, "[5%c%n", &ch, &consumed) == 1 && consumed == len)
         {
-            case 'A':
-                event.key = ARROW_UP;
-                event.modifiers = modifiers;
-                return event;
+            int targetKey = mapCsiFinalKey(ch);
+            if (targetKey >= ARROW_LEFT && targetKey <= ARROW_DOWN)
+            {
+                event.key = targetKey;
+                event.modifiers = MOD_CTRL;
+                return withExtraAlt(event, extraAlt);
+            }
+        }
 
-            case 'B':
-                event.key = ARROW_DOWN;
-                event.modifiers = modifiers;
-                return event;
+        /* rxvt Shift+Arrow: [a..[d */
+        if (len == 2 && seq[1] >= 'a' && seq[1] <= 'd')
+        {
+            event.key = mapCsiFinalKey((char)('A' + (seq[1] - 'a')));
+            event.modifiers = MOD_SHIFT;
+            return withExtraAlt(event, extraAlt);
+        }
 
-            case 'C':
-                event.key = ARROW_RIGHT;
-                event.modifiers = modifiers;
-                return event;
-
-            case 'D':
-                event.key = ARROW_LEFT;
-                event.modifiers = modifiers;
-                return event;
+        /* Plain or xterm-modified CSI <final> / CSI 1;<mod><final> */
+        mod = 1;
+        ch = '\0';
+        consumed = 0;
+        if (sscanf(seq, "[1;%d%c%n", &mod, &ch, &consumed) == 2 && consumed == len)
+        {
+            if (ch == 'Z')
+            {
+                int m = decodeCsiModifier(mod) | MOD_SHIFT;
+                event.key = (m == MOD_SHIFT) ? BACKTAB : '\t';
+                event.modifiers = (m == MOD_SHIFT) ? 0 : m;
+                return withExtraAlt(event, extraAlt);
+            }
+            int targetKey = mapCsiFinalKey(ch);
+            if (targetKey != 0)
+            {
+                event.key = targetKey;
+                event.modifiers = decodeCsiModifier(mod);
+                return withExtraAlt(event, extraAlt);
+            }
+        }
+        else if (len == 2)
+        {
+            if (seq[1] == 'Z')
+            {
+                event.key = BACKTAB;
+                return withExtraAlt(event, extraAlt);
+            }
+            int targetKey = mapCsiFinalKey(seq[1]);
+            if (targetKey != 0)
+            {
+                event.key = targetKey;
+                return withExtraAlt(event, extraAlt);
+            }
         }
 
         return event;

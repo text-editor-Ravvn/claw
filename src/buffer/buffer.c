@@ -52,4 +52,6 @@ void bufferFree(void)
     free(buffer.rows);
     buffer.rows = NULL;
     buffer.numRows = 0;
+    buffer.endsWithNewline = 0;
+    buffer.modified = 0;
 }

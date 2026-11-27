@@ -13,7 +13,7 @@ static void getDefaultRecentPath(char *outPath, size_t outSize)
     const char *xdg = getenv("XDG_CONFIG_HOME");
     if (xdg && strlen(xdg) > 0)
     {
-        char clawDir[512];
+        char clawDir[RECENT_PATH_MAX];
         snprintf(clawDir, sizeof(clawDir), "%s/claw", xdg);
 #ifdef _WIN32
         mkdir(clawDir);
@@ -27,7 +27,7 @@ static void getDefaultRecentPath(char *outPath, size_t outSize)
     const char *home = getenv("HOME");
     if (home && strlen(home) > 0)
     {
-        char clawDir[512];
+        char clawDir[RECENT_PATH_MAX];
         snprintf(clawDir, sizeof(clawDir), "%s/.config", home);
 #ifdef _WIN32
         mkdir(clawDir);
@@ -192,16 +192,15 @@ int recentLoad(const char *path)
     while (fgets(line, sizeof(line), fp))
     {
         line[strcspn(line, "\r\n")] = '\0';
-        char *trimmed = trimWhitespace(line);
-        if (*trimmed == '\0' || *trimmed == '#')
+        if (line[0] == '\0' || line[0] == '#')
             continue;
 
-        if (strcmp(trimmed, "[files]") == 0)
+        if (strcmp(line, "[files]") == 0)
         {
             section = 1;
             continue;
         }
-        else if (strcmp(trimmed, "[workspaces]") == 0)
+        else if (strcmp(line, "[workspaces]") == 0)
         {
             section = 2;
             continue;
@@ -210,12 +209,12 @@ int recentLoad(const char *path)
         if (section == 1 && recentTracker.fileCount < RECENT_MAX_ITEMS)
         {
             snprintf(recentTracker.files[recentTracker.fileCount++],
-                     sizeof(recentTracker.files[0]), "%s", trimmed);
+                     sizeof(recentTracker.files[0]), "%s", line);
         }
         else if (section == 2 && recentTracker.workspaceCount < RECENT_MAX_ITEMS)
         {
             snprintf(recentTracker.workspaces[recentTracker.workspaceCount++],
-                     sizeof(recentTracker.workspaces[0]), "%s", trimmed);
+                     sizeof(recentTracker.workspaces[0]), "%s", line);
         }
     }
 
@@ -225,7 +224,7 @@ int recentLoad(const char *path)
 
 void recentSaveDefault(void)
 {
-    char defPath[512];
+    char defPath[RECENT_PATH_MAX];
     getDefaultRecentPath(defPath, sizeof(defPath));
     if (!recentSave(defPath))
     {
@@ -236,7 +235,7 @@ void recentSaveDefault(void)
 void recentInit(void)
 {
     memset(&recentTracker, 0, sizeof(recentTracker));
-    char defPath[512];
+    char defPath[RECENT_PATH_MAX];
     getDefaultRecentPath(defPath, sizeof(defPath));
     if (!recentLoad(defPath))
     {

@@ -3,6 +3,17 @@
 #include <string.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <sys/stat.h>
+
+#ifndef S_ISDIR
+#ifdef _S_IFDIR
+#define S_ISDIR(mode) (((mode) & _S_IFDIR) == _S_IFDIR)
+#elif defined(S_IFDIR)
+#define S_ISDIR(mode) (((mode) & S_IFMT) == S_IFDIR)
+#else
+#define S_ISDIR(mode) (((mode) & 0040000) == 0040000)
+#endif
+#endif
 
 #include "symbols.h"
 #include "buffer_manager.h"
@@ -74,6 +85,171 @@ static void trimLine(const char *in, char *out, size_t outSize)
     }
 }
 
+static void symbolsIndexLine(const char *line, const char *fName, int lineNo)
+{
+    if (!line || !*line || symbolState.count >= SYMBOLS_MAX)
+        return;
+
+    char trimmed[1024];
+    trimLine(line, trimmed, sizeof(trimmed));
+
+    /* 1. Macro: #define NAME */
+    if (strncmp(trimmed, "#define", 7) == 0 && (trimmed[7] == ' ' || trimmed[7] == '\t'))
+    {
+        const char *p = trimmed + 7;
+        while (*p == ' ' || *p == '\t') p++;
+        char name[SYMBOL_NAME_MAX];
+        int nLen = 0;
+        while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
+        {
+            name[nLen++] = *p++;
+        }
+        name[nLen] = '\0';
+        if (nLen > 0)
+        {
+            symbolsAdd(name, fName, lineNo, SYMBOL_MACRO, trimmed);
+        }
+        return;
+    }
+
+    /* 2. Struct: struct NAME { or typedef struct ... */
+    if (strncmp(trimmed, "struct", 6) == 0 && (trimmed[6] == ' ' || trimmed[6] == '\t'))
+    {
+        const char *p = trimmed + 6;
+        while (*p == ' ' || *p == '\t') p++;
+        char name[SYMBOL_NAME_MAX];
+        int nLen = 0;
+        while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
+        {
+            name[nLen++] = *p++;
+        }
+        name[nLen] = '\0';
+        if (nLen > 0)
+        {
+            symbolsAdd(name, fName, lineNo, SYMBOL_STRUCT, trimmed);
+        }
+        return;
+    }
+
+    /* 3. Enum: enum NAME */
+    if (strncmp(trimmed, "enum", 4) == 0 && (trimmed[4] == ' ' || trimmed[4] == '\t'))
+    {
+        const char *p = trimmed + 4;
+        while (*p == ' ' || *p == '\t') p++;
+        char name[SYMBOL_NAME_MAX];
+        int nLen = 0;
+        while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
+        {
+            name[nLen++] = *p++;
+        }
+        name[nLen] = '\0';
+        if (nLen > 0)
+        {
+            symbolsAdd(name, fName, lineNo, SYMBOL_ENUM, trimmed);
+        }
+        return;
+    }
+
+    /* 4. Typedef: typedef ... NAME; */
+    if (strncmp(trimmed, "typedef", 7) == 0)
+    {
+        char *lastWord = strrchr(trimmed, ' ');
+        if (!lastWord) lastWord = strrchr(trimmed, '\t');
+        if (lastWord)
+        {
+            lastWord++;
+            char name[SYMBOL_NAME_MAX];
+            int nLen = 0;
+            while (*lastWord && (isalnum((unsigned char)*lastWord) || *lastWord == '_') && nLen < SYMBOL_NAME_MAX - 1)
+            {
+                name[nLen++] = *lastWord++;
+            }
+            name[nLen] = '\0';
+            if (nLen > 0)
+            {
+                symbolsAdd(name, fName, lineNo, SYMBOL_TYPEDEF, trimmed);
+            }
+        }
+        return;
+    }
+
+    /* 5. Python def/class */
+    if (strncmp(trimmed, "def ", 4) == 0)
+    {
+        const char *p = trimmed + 4;
+        char name[SYMBOL_NAME_MAX];
+        int nLen = 0;
+        while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
+        {
+            name[nLen++] = *p++;
+        }
+        name[nLen] = '\0';
+        if (nLen > 0)
+        {
+            symbolsAdd(name, fName, lineNo, SYMBOL_FUNCTION, trimmed);
+        }
+        return;
+    }
+    if (strncmp(trimmed, "class ", 6) == 0)
+    {
+        const char *p = trimmed + 6;
+        char name[SYMBOL_NAME_MAX];
+        int nLen = 0;
+        while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
+        {
+            name[nLen++] = *p++;
+        }
+        name[nLen] = '\0';
+        if (nLen > 0)
+        {
+            symbolsAdd(name, fName, lineNo, SYMBOL_STRUCT, trimmed);
+        }
+        return;
+    }
+
+    /* 6. C/C++ Function detection: has '(' and does not start with keyword */
+    if (strchr(trimmed, '(') != NULL && strchr(trimmed, ')') != NULL)
+    {
+        int hasLeadingWs = (line[0] == ' ' || line[0] == '\t');
+        size_t tLen = strlen(trimmed);
+        int endsWithSemi = (tLen > 0 && trimmed[tLen - 1] == ';');
+        const char *paren = strchr(trimmed, '(');
+        const char *eq = strchr(trimmed, '=');
+
+        /* Skip assignments before parens and indented statements ending with semicolon */
+        if ((!eq || eq > paren) && !(hasLeadingWs && endsWithSemi) &&
+            strncmp(trimmed, "if ", 3) != 0 && strncmp(trimmed, "if(", 3) != 0 &&
+            strncmp(trimmed, "while ", 6) != 0 && strncmp(trimmed, "while(", 6) != 0 &&
+            strncmp(trimmed, "for ", 4) != 0 && strncmp(trimmed, "for(", 4) != 0 &&
+            strncmp(trimmed, "switch ", 7) != 0 && strncmp(trimmed, "switch(", 7) != 0 &&
+            strncmp(trimmed, "return ", 7) != 0 && strncmp(trimmed, "return(", 7) != 0 &&
+            trimmed[0] != '/' && trimmed[0] != '*' && trimmed[0] != '#')
+        {
+            const char *end = paren - 1;
+            while (end > trimmed && (*end == ' ' || *end == '\t' || *end == '*')) end--;
+
+            const char *start = end;
+            while (start > trimmed && (isalnum((unsigned char)*(start - 1)) || *(start - 1) == '_')) start--;
+
+            int nLen = (int)(end - start + 1);
+            if (nLen > 0 && nLen < SYMBOL_NAME_MAX)
+            {
+                char name[SYMBOL_NAME_MAX];
+                strncpy(name, start, (size_t)nLen);
+                name[nLen] = '\0';
+
+                /* Ignore keywords */
+                if (strcmp(name, "if") != 0 && strcmp(name, "while") != 0 &&
+                    strcmp(name, "for") != 0 && strcmp(name, "sizeof") != 0 &&
+                    strcmp(name, "switch") != 0 && strcmp(name, "return") != 0)
+                {
+                    symbolsAdd(name, fName, lineNo, SYMBOL_FUNCTION, trimmed);
+                }
+            }
+        }
+    }
+}
+
 void symbolsIndexBuffer(const Buffer *buf, const char *filename)
 {
     if (!buf || !buf->rows)
@@ -85,170 +261,63 @@ void symbolsIndexBuffer(const Buffer *buf, const char *filename)
     {
         if (symbolState.count >= SYMBOLS_MAX)
             break;
+        symbolsIndexLine(buf->rows[i].chars, fName, i + 1);
+    }
+}
 
-        const char *line = buf->rows[i].chars;
-        if (!line || !*line)
+static void symbolsScanDirRecursive(const char *dirPath, int depth)
+{
+    if (!dirPath || depth > 8 || symbolState.count >= SYMBOLS_MAX)
+        return;
+
+    DIR *dir = opendir(dirPath);
+    if (!dir)
+        return;
+
+    size_t dirLen = strlen(dirPath);
+    int hasTrailingSep = (dirLen > 0 && (dirPath[dirLen - 1] == '/' || dirPath[dirLen - 1] == '\\'));
+
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL && symbolState.count < SYMBOLS_MAX)
+    {
+        if (entry->d_name[0] == '.')
             continue;
 
-        char trimmed[256];
-        trimLine(line, trimmed, sizeof(trimmed));
+        char full[SYMBOL_PATH_MAX];
+        snprintf(full, sizeof(full), hasTrailingSep ? "%s%s" : "%s/%s", dirPath, entry->d_name);
 
-        /* 1. Macro: #define NAME */
-        if (strncmp(trimmed, "#define", 7) == 0 && (trimmed[7] == ' ' || trimmed[7] == '\t'))
-        {
-            const char *p = trimmed + 7;
-            while (*p == ' ' || *p == '\t') p++;
-            char name[SYMBOL_NAME_MAX];
-            int nLen = 0;
-            while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
-            {
-                name[nLen++] = *p++;
-            }
-            name[nLen] = '\0';
-            if (nLen > 0)
-            {
-                symbolsAdd(name, fName, i + 1, SYMBOL_MACRO, trimmed);
-            }
+        struct stat st;
+        if (stat(full, &st) != 0)
             continue;
-        }
 
-        /* 2. Struct: struct NAME { or typedef struct ... */
-        if (strncmp(trimmed, "struct", 6) == 0 && (trimmed[6] == ' ' || trimmed[6] == '\t'))
+        if (S_ISDIR(st.st_mode))
         {
-            const char *p = trimmed + 6;
-            while (*p == ' ' || *p == '\t') p++;
-            char name[SYMBOL_NAME_MAX];
-            int nLen = 0;
-            while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
-            {
-                name[nLen++] = *p++;
-            }
-            name[nLen] = '\0';
-            if (nLen > 0)
-            {
-                symbolsAdd(name, fName, i + 1, SYMBOL_STRUCT, trimmed);
-            }
+            symbolsScanDirRecursive(full, depth + 1);
             continue;
         }
 
-        /* 3. Enum: enum NAME */
-        if (strncmp(trimmed, "enum", 4) == 0 && (trimmed[4] == ' ' || trimmed[4] == '\t'))
+        const char *dot = strrchr(entry->d_name, '.');
+        if (dot && (strcmp(dot, ".c") == 0 || strcmp(dot, ".h") == 0 ||
+                    strcmp(dot, ".py") == 0 || strcmp(dot, ".cpp") == 0))
         {
-            const char *p = trimmed + 4;
-            while (*p == ' ' || *p == '\t') p++;
-            char name[SYMBOL_NAME_MAX];
-            int nLen = 0;
-            while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
+            if (bufferManagerFind(full) < 0 && (currentFile == NULL || strcmp(currentFile, full) != 0))
             {
-                name[nLen++] = *p++;
-            }
-            name[nLen] = '\0';
-            if (nLen > 0)
-            {
-                symbolsAdd(name, fName, i + 1, SYMBOL_ENUM, trimmed);
-            }
-            continue;
-        }
-
-        /* 4. Typedef: typedef ... NAME; */
-        if (strncmp(trimmed, "typedef", 7) == 0)
-        {
-            char *lastWord = strrchr(trimmed, ' ');
-            if (!lastWord) lastWord = strrchr(trimmed, '\t');
-            if (lastWord)
-            {
-                lastWord++;
-                char name[SYMBOL_NAME_MAX];
-                int nLen = 0;
-                while (*lastWord && (isalnum((unsigned char)*lastWord) || *lastWord == '_') && nLen < SYMBOL_NAME_MAX - 1)
+                FILE *fp = fopen(full, "r");
+                if (fp)
                 {
-                    name[nLen++] = *lastWord++;
-                }
-                name[nLen] = '\0';
-                if (nLen > 0)
-                {
-                    symbolsAdd(name, fName, i + 1, SYMBOL_TYPEDEF, trimmed);
-                }
-            }
-            continue;
-        }
-
-        /* 5. Python def/class */
-        if (strncmp(trimmed, "def ", 4) == 0)
-        {
-            const char *p = trimmed + 4;
-            char name[SYMBOL_NAME_MAX];
-            int nLen = 0;
-            while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
-            {
-                name[nLen++] = *p++;
-            }
-            name[nLen] = '\0';
-            if (nLen > 0)
-            {
-                symbolsAdd(name, fName, i + 1, SYMBOL_FUNCTION, trimmed);
-            }
-            continue;
-        }
-        if (strncmp(trimmed, "class ", 6) == 0)
-        {
-            const char *p = trimmed + 6;
-            char name[SYMBOL_NAME_MAX];
-            int nLen = 0;
-            while (*p && (isalnum((unsigned char)*p) || *p == '_') && nLen < SYMBOL_NAME_MAX - 1)
-            {
-                name[nLen++] = *p++;
-            }
-            name[nLen] = '\0';
-            if (nLen > 0)
-            {
-                symbolsAdd(name, fName, i + 1, SYMBOL_STRUCT, trimmed);
-            }
-            continue;
-        }
-
-        /* 6. C/C++ Function detection: has '(' and does not start with keyword */
-        if (strchr(trimmed, '(') != NULL && strchr(trimmed, ')') != NULL)
-        {
-            int hasLeadingWs = (line[0] == ' ' || line[0] == '\t');
-            size_t tLen = strlen(trimmed);
-            int endsWithSemi = (tLen > 0 && trimmed[tLen - 1] == ';');
-            const char *paren = strchr(trimmed, '(');
-            const char *eq = strchr(trimmed, '=');
-
-            /* Skip assignments before parens and indented statements ending with semicolon */
-            if ((!eq || eq > paren) && !(hasLeadingWs && endsWithSemi) &&
-                strncmp(trimmed, "if ", 3) != 0 && strncmp(trimmed, "if(", 3) != 0 &&
-                strncmp(trimmed, "while ", 6) != 0 && strncmp(trimmed, "while(", 6) != 0 &&
-                strncmp(trimmed, "for ", 4) != 0 && strncmp(trimmed, "for(", 4) != 0 &&
-                strncmp(trimmed, "switch ", 7) != 0 && strncmp(trimmed, "switch(", 7) != 0 &&
-                strncmp(trimmed, "return ", 7) != 0 && strncmp(trimmed, "return(", 7) != 0 &&
-                trimmed[0] != '/' && trimmed[0] != '*' && trimmed[0] != '#')
-            {
-                const char *end = paren - 1;
-                while (end > trimmed && (*end == ' ' || *end == '\t' || *end == '*')) end--;
-
-                const char *start = end;
-                while (start > trimmed && (isalnum((unsigned char)*(start - 1)) || *(start - 1) == '_')) start--;
-
-                int nLen = (int)(end - start + 1);
-                if (nLen > 0 && nLen < SYMBOL_NAME_MAX)
-                {
-                    char name[SYMBOL_NAME_MAX];
-                    strncpy(name, start, (size_t)nLen);
-                    name[nLen] = '\0';
-
-                    /* Ignore keywords */
-                    if (strcmp(name, "if") != 0 && strcmp(name, "while") != 0 &&
-                        strcmp(name, "for") != 0 && strcmp(name, "sizeof") != 0 &&
-                        strcmp(name, "switch") != 0 && strcmp(name, "return") != 0)
+                    char fline[1024];
+                    int lineNo = 1;
+                    while (fgets(fline, sizeof(fline), fp) && symbolState.count < SYMBOLS_MAX)
                     {
-                        symbolsAdd(name, fName, i + 1, SYMBOL_FUNCTION, trimmed);
+                        symbolsIndexLine(fline, full, lineNo);
+                        lineNo++;
                     }
+                    fclose(fp);
                 }
             }
         }
     }
+    closedir(dir);
 }
 
 void symbolsIndexWorkspace(void)
@@ -272,93 +341,10 @@ void symbolsIndexWorkspace(void)
         }
     }
 
-    /* 3. Index workspace files if active and space permits */
+    /* 3. Index workspace files recursively if active and space permits */
     if (workspaceIsActive() && workspaceGetRoot() && symbolState.count < SYMBOLS_MAX)
     {
-        DIR *dir = opendir(workspaceGetRoot());
-        if (dir)
-        {
-            struct dirent *entry;
-            while ((entry = readdir(dir)) != NULL && symbolState.count < SYMBOLS_MAX)
-            {
-                if (entry->d_name[0] == '.')
-                    continue;
-                const char *dot = strrchr(entry->d_name, '.');
-                if (dot && (strcmp(dot, ".c") == 0 || strcmp(dot, ".h") == 0 ||
-                            strcmp(dot, ".py") == 0 || strcmp(dot, ".cpp") == 0))
-                {
-                    char full[512];
-                    snprintf(full, sizeof(full), "%s/%s", workspaceGetRoot(), entry->d_name);
-                    if (bufferManagerFind(full) < 0 && (currentFile == NULL || strcmp(currentFile, full) != 0))
-                    {
-                        FILE *fp = fopen(full, "r");
-                        if (fp)
-                        {
-                            char fline[512];
-                            int lineNo = 1;
-                            while (fgets(fline, sizeof(fline), fp) && symbolState.count < SYMBOLS_MAX)
-                            {
-                                char tr[256];
-                                trimLine(fline, tr, sizeof(tr));
-                                if (strncmp(tr, "#define", 7) == 0 && (tr[7] == ' ' || tr[7] == '\t'))
-                                {
-                                    const char *p = tr + 7;
-                                    while (*p == ' ' || *p == '\t') p++;
-                                    char sname[SYMBOL_NAME_MAX];
-                                    int slen = 0;
-                                    while (*p && (isalnum((unsigned char)*p) || *p == '_') && slen < SYMBOL_NAME_MAX - 1)
-                                        sname[slen++] = *p++;
-                                    sname[slen] = '\0';
-                                    if (slen > 0)
-                                        symbolsAdd(sname, full, lineNo, SYMBOL_MACRO, tr);
-                                }
-                                else if (strncmp(tr, "struct", 6) == 0 && (tr[6] == ' ' || tr[6] == '\t'))
-                                {
-                                    const char *p = tr + 6;
-                                    while (*p == ' ' || *p == '\t') p++;
-                                    char sname[SYMBOL_NAME_MAX];
-                                    int slen = 0;
-                                    while (*p && (isalnum((unsigned char)*p) || *p == '_') && slen < SYMBOL_NAME_MAX - 1)
-                                        sname[slen++] = *p++;
-                                    sname[slen] = '\0';
-                                    if (slen > 0)
-                                        symbolsAdd(sname, full, lineNo, SYMBOL_STRUCT, tr);
-                                }
-                                else if (fline[0] != ' ' && fline[0] != '\t' && strchr(tr, '(') && strchr(tr, ')') &&
-                                         tr[0] != '/' && tr[0] != '*' && tr[0] != '#')
-                                {
-                                    const char *paren = strchr(tr, '(');
-                                    const char *eq = strchr(tr, '=');
-                                    if (!eq || eq > paren)
-                                    {
-                                        const char *end = paren - 1;
-                                        while (end > tr && (*end == ' ' || *end == '\t' || *end == '*')) end--;
-                                        const char *start = end;
-                                        while (start > tr && (isalnum((unsigned char)*(start - 1)) || *(start - 1) == '_')) start--;
-                                        int nLen = (int)(end - start + 1);
-                                        if (nLen > 0 && nLen < SYMBOL_NAME_MAX)
-                                        {
-                                            char sname[SYMBOL_NAME_MAX];
-                                            strncpy(sname, start, (size_t)nLen);
-                                            sname[nLen] = '\0';
-                                            if (strcmp(sname, "if") != 0 && strcmp(sname, "while") != 0 &&
-                                                strcmp(sname, "for") != 0 && strcmp(sname, "sizeof") != 0 &&
-                                                strcmp(sname, "switch") != 0 && strcmp(sname, "return") != 0)
-                                            {
-                                                symbolsAdd(sname, full, lineNo, SYMBOL_FUNCTION, tr);
-                                            }
-                                        }
-                                    }
-                                }
-                                lineNo++;
-                            }
-                            fclose(fp);
-                        }
-                    }
-                }
-            }
-            closedir(dir);
-        }
+        symbolsScanDirRecursive(workspaceGetRoot(), 0);
     }
 
     symbolsFilter();
@@ -495,7 +481,13 @@ int symbolsJumpToSelected(void)
         }
         else if (currentFile == NULL || strcmp(currentFile, targetFile) != 0)
         {
-            bufferManagerOpen(targetFile);
+            if (!bufferManagerOpen(targetFile))
+            {
+                char err[SYMBOL_PATH_MAX + 64];
+                snprintf(err, sizeof(err), "Could not open %s", targetFile);
+                editorSetStatusMessage(err);
+                return 0;
+            }
         }
     }
 
@@ -515,7 +507,7 @@ int symbolsJumpToSelected(void)
             viewport.rowOffset = 0;
     }
 
-    char status[700];
+    char status[1280];
     snprintf(status, sizeof(status), "Jumped to %s (%s:%d)", symName, targetFile, targetLine);
     editorSetStatusMessage(status);
     return 1;

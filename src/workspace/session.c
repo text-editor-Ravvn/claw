@@ -81,6 +81,8 @@ int sessionSave(const char *path)
     if (!path || !*path)
         return 0;
 
+    bufferManagerSyncFromGlobal();
+
     FILE *fp = fopen(path, "w");
     if (!fp)
         return 0;
@@ -95,6 +97,16 @@ int sessionSave(const char *path)
     fprintf(fp, "col_offset=%d\n", viewport.colOffset);
 
     fclose(fp);
+
+    /* Synchronize in-memory session object */
+    snprintf(currentSession.workspaceRoot, sizeof(currentSession.workspaceRoot), "%s", root ? root : "");
+    snprintf(currentSession.activeFile, sizeof(currentSession.activeFile), "%s", currentFile ? currentFile : "");
+    currentSession.cursorX = cursor.x;
+    currentSession.cursorY = cursor.y;
+    currentSession.rowOffset = viewport.rowOffset;
+    currentSession.colOffset = viewport.colOffset;
+    currentSession.valid = 1;
+
     return 1;
 }
 
@@ -115,17 +127,16 @@ int sessionRestore(const char *path)
     while (fgets(line, sizeof(line), fp))
     {
         line[strcspn(line, "\r\n")] = '\0';
-        char *trimmed = trimWhitespace(line);
-        if (*trimmed == '\0' || *trimmed == '#')
+        if (line[0] == '\0' || line[0] == '#')
             continue;
 
-        char *equals = strchr(trimmed, '=');
+        char *equals = strchr(line, '=');
         if (!equals)
             continue;
 
         *equals = '\0';
-        char *key = trimWhitespace(trimmed);
-        char *val = trimWhitespace(equals + 1);
+        char *key = trimWhitespace(line);
+        char *val = equals + 1;
 
         if (strcmp(key, "workspace") == 0)
         {
@@ -155,14 +166,31 @@ int sessionRestore(const char *path)
 
     fclose(fp);
 
+    if (rowOff < 0)
+        rowOff = 0;
+    if (colOff < 0)
+        colOff = 0;
+
     if (strlen(wsPath) > 0)
     {
         workspaceOpen(wsPath);
     }
 
-    if (strlen(filePath) > 0)
+    if (strlen(filePath) == 0)
     {
-        if (openFile(filePath))
+        viewport.rowOffset = rowOff;
+        viewport.colOffset = colOff;
+        snprintf(currentSession.workspaceRoot, sizeof(currentSession.workspaceRoot), "%s", wsPath);
+        currentSession.activeFile[0] = '\0';
+        currentSession.cursorX = 0;
+        currentSession.cursorY = 0;
+        currentSession.rowOffset = viewport.rowOffset;
+        currentSession.colOffset = viewport.colOffset;
+        currentSession.valid = 1;
+        return 1;
+    }
+
+    if (openFile(filePath))
         {
             if (currentFile)
                 free(currentFile);
@@ -186,8 +214,17 @@ int sessionRestore(const char *path)
 
             bufferManagerSyncFromGlobal();
             recentAddFile(filePath);
+
+            /* Synchronize in-memory session object */
+            snprintf(currentSession.workspaceRoot, sizeof(currentSession.workspaceRoot), "%s", wsPath);
+            snprintf(currentSession.activeFile, sizeof(currentSession.activeFile), "%s", filePath);
+            currentSession.cursorX = cursor.x;
+            currentSession.cursorY = cursor.y;
+            currentSession.rowOffset = viewport.rowOffset;
+            currentSession.colOffset = viewport.colOffset;
+            currentSession.valid = 1;
+
             return 1;
-        }
     }
 
     return 0;

@@ -147,12 +147,12 @@ void keymapInit(void) {
 
   bindings[bindingCount].action = CMD_MOVE_LINE_UP;
   bindings[bindingCount].key = ARROW_UP;
-  bindings[bindingCount].modifiers = MOD_SHIFT;
+  bindings[bindingCount].modifiers = MOD_ALT | MOD_SHIFT;
   bindingCount++;
 
   bindings[bindingCount].action = CMD_MOVE_LINE_DOWN;
   bindings[bindingCount].key = ARROW_DOWN;
-  bindings[bindingCount].modifiers = MOD_SHIFT;
+  bindings[bindingCount].modifiers = MOD_ALT | MOD_SHIFT;
   bindingCount++;
 
   bindings[bindingCount].action = CMD_COMMENT_LINE;
@@ -183,16 +183,6 @@ void keymapInit(void) {
   bindings[bindingCount].action = CMD_WORD_RIGHT;
   bindings[bindingCount].key = ARROW_RIGHT;
   bindings[bindingCount].modifiers = MOD_CTRL;
-  bindingCount++;
-
-  bindings[bindingCount].action = CMD_HOME;
-  bindings[bindingCount].key = HOME_KEY;
-  bindings[bindingCount].modifiers = 0;
-  bindingCount++;
-
-  bindings[bindingCount].action = CMD_END;
-  bindings[bindingCount].key = END_KEY;
-  bindings[bindingCount].modifiers = 0;
   bindingCount++;
 
   bindings[bindingCount].action = CMD_GOTO_LINE;
@@ -555,6 +545,59 @@ void keymapInit(void) {
       bindings[bindingCount].modifiers = MOD_ALT | MOD_SHIFT;
       bindingCount++;
   }
+
+  /* Phase 14 — Swarm Intelligence Default Bindings */
+  if (bindingCount < KEYMAP_MAX_BINDINGS)
+  {
+      bindings[bindingCount].action = CMD_SWARM_DASHBOARD;
+      bindings[bindingCount].key = 'w';
+      bindings[bindingCount].modifiers = MOD_ALT | MOD_SHIFT;
+      bindingCount++;
+  }
+
+  /* Phase 15 — Teamwork & Collaboration Default Bindings */
+  if (bindingCount < KEYMAP_MAX_BINDINGS)
+  {
+      bindings[bindingCount].action = CMD_TEAMWORK_CHAT;
+      bindings[bindingCount].key = 'c';
+      bindings[bindingCount].modifiers = MOD_ALT | MOD_SHIFT;
+      bindingCount++;
+  }
+
+  /* Phase 16 — Project Planning & Goal Management Default Bindings */
+  if (bindingCount < KEYMAP_MAX_BINDINGS)
+  {
+      bindings[bindingCount].action = CMD_PLAN_DASHBOARD;
+      bindings[bindingCount].key = 'p';
+      bindings[bindingCount].modifiers = MOD_ALT | MOD_SHIFT;
+      bindingCount++;
+  }
+
+  /* Phase 17 — Turbo Boost Performance Default Bindings */
+  if (bindingCount < KEYMAP_MAX_BINDINGS)
+  {
+      bindings[bindingCount].action = CMD_BOOST_TOGGLE;
+      bindings[bindingCount].key = 'b';
+      bindings[bindingCount].modifiers = MOD_ALT | MOD_SHIFT;
+      bindingCount++;
+  }
+
+  if (bindingCount < KEYMAP_MAX_BINDINGS)
+  {
+      bindings[bindingCount].action = CMD_BOOST_DASHBOARD;
+      bindings[bindingCount].key = 't';
+      bindings[bindingCount].modifiers = MOD_ALT | MOD_SHIFT;
+      bindingCount++;
+  }
+
+  /* Phase 18 — ClawOS System Diagnostics Default Bindings */
+  if (bindingCount < KEYMAP_MAX_BINDINGS)
+  {
+      bindings[bindingCount].action = CMD_OS_SYSTEM_INFO;
+      bindings[bindingCount].key = 'o';
+      bindings[bindingCount].modifiers = MOD_ALT | MOD_SHIFT;
+      bindingCount++;
+  }
 }
 
 int keymapLookup(
@@ -577,46 +620,44 @@ int keymapLookup(
 return CMD_NONE;
 }
 
-/* Update an existing binding or append a new one. */
+/* Update an existing binding or append a new one, evicting colliding keys. */
 static void keymapSetBinding(
     int action,
     int key,
     int modifiers
 )
 {
-    for (
-        int i = 0;
-        i < bindingCount;
-        i++
-    )
+    for (int i = 0; i < bindingCount; )
     {
-        if (
-            bindings[i].action ==
-            action
-        )
+        if (bindings[i].action != action &&
+            bindings[i].key == key &&
+            bindings[i].modifiers == modifiers)
+        {
+            for (int j = i; j < bindingCount - 1; j++)
+                bindings[j] = bindings[j + 1];
+            bindingCount--;
+        }
+        else
+        {
+            i++;
+        }
+    }
+
+    for (int i = 0; i < bindingCount; i++)
+    {
+        if (bindings[i].action == action)
         {
             bindings[i].key = key;
-            bindings[i].modifiers =
-                modifiers;
-
+            bindings[i].modifiers = modifiers;
             return;
         }
     }
 
-    if (
-        bindingCount <
-        KEYMAP_MAX_BINDINGS
-    )
+    if (bindingCount < KEYMAP_MAX_BINDINGS)
     {
-        bindings[bindingCount].action =
-            action;
-
-        bindings[bindingCount].key =
-            key;
-
-        bindings[bindingCount].modifiers =
-            modifiers;
-
+        bindings[bindingCount].action = action;
+        bindings[bindingCount].key = key;
+        bindings[bindingCount].modifiers = modifiers;
         bindingCount++;
     }
 }

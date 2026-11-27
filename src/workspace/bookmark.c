@@ -12,7 +12,12 @@ void bookmarkInit(void)
 
 int bookmarkIsBookmarked(int line)
 {
-    for (int i = 0; i < bookmarkList.count; i++)
+    if (line < 0)
+        return 0;
+    int count = bookmarkList.count;
+    if (count > BOOKMARK_MAX)
+        count = BOOKMARK_MAX;
+    for (int i = 0; i < count; i++)
     {
         if (bookmarkList.lines[i] == line)
             return 1;
@@ -24,6 +29,10 @@ int bookmarkToggle(int line)
 {
     if (line < 0)
         return -1;
+    if (bookmarkList.count < 0)
+        bookmarkList.count = 0;
+    if (bookmarkList.count > BOOKMARK_MAX)
+        bookmarkList.count = BOOKMARK_MAX;
 
     for (int i = 0; i < bookmarkList.count; i++)
     {
@@ -64,8 +73,10 @@ int bookmarkToggle(int line)
 
 int bookmarkNext(int currentLine)
 {
-    if (bookmarkList.count == 0)
+    if (bookmarkList.count <= 0)
         return -1;
+    if (bookmarkList.count > BOOKMARK_MAX)
+        bookmarkList.count = BOOKMARK_MAX;
 
     for (int i = 0; i < bookmarkList.count; i++)
     {
@@ -79,8 +90,10 @@ int bookmarkNext(int currentLine)
 
 int bookmarkPrev(int currentLine)
 {
-    if (bookmarkList.count == 0)
+    if (bookmarkList.count <= 0)
         return -1;
+    if (bookmarkList.count > BOOKMARK_MAX)
+        bookmarkList.count = BOOKMARK_MAX;
 
     for (int i = bookmarkList.count - 1; i >= 0; i--)
     {

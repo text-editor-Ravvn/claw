@@ -6,6 +6,7 @@
 #define ACTION_INSERT 1
 #define ACTION_DELETE 2
 #define ACTION_NEWLINE 3
+#define ACTION_JOIN 4
 
 typedef struct
 {
@@ -19,6 +20,9 @@ typedef struct
 } EditAction;
 
 void historyInit(void);
+void historyInitAll(void);
+void historySelectBuffer(int bufferId);
+void historyRemoveBuffer(int bufferId);
 
 void historyPushInsert(
     int row,
@@ -33,6 +37,11 @@ void historyPushDelete(
 );
 
 void historyPushNewLine(
+    int row,
+    int col
+);
+
+void historyPushJoin(
     int row,
     int col
 );

@@ -2,6 +2,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+
+#ifndef S_ISDIR
+#ifdef _S_IFDIR
+#define S_ISDIR(mode) (((mode) & _S_IFDIR) == _S_IFDIR)
+#elif defined(S_IFDIR)
+#define S_ISDIR(mode) (((mode) & S_IFMT) == S_IFDIR)
+#else
+#define S_ISDIR(mode) (((mode) & 0040000) == 0040000)
+#endif
+#endif
 #include <unistd.h>
 #include <limits.h>
 
@@ -63,10 +73,12 @@ int workspaceDetectRoot(const char *startPath, char *outRoot, size_t outSize)
     char current[WORKSPACE_PATH_MAX];
     snprintf(current, sizeof(current), "%s", startPath);
 
-    /* Normalize trailing slashes */
+    /* Normalize trailing slashes, preserving "/" and Windows "C:\" */
     size_t len = strlen(current);
     while (len > 1 && (current[len - 1] == '/' || current[len - 1] == '\\'))
     {
+        if (len == 3 && current[1] == ':')
+            break;
         current[--len] = '\0';
     }
 
@@ -74,8 +86,11 @@ int workspaceDetectRoot(const char *startPath, char *outRoot, size_t outSize)
 
     while (1)
     {
+        size_t curLen = strlen(current);
+        int hasTrailingSep = (curLen > 0 && (current[curLen - 1] == '/' || current[curLen - 1] == '\\'));
+
         /* 1. Check for .claw directory or marker */
-        snprintf(candidate, sizeof(candidate), "%s/.claw", current);
+        snprintf(candidate, sizeof(candidate), hasTrailingSep ? "%s.claw" : "%s/.claw", current);
         if (directoryExists(candidate))
         {
             snprintf(outRoot, outSize, "%s", current);
@@ -83,11 +98,18 @@ int workspaceDetectRoot(const char *startPath, char *outRoot, size_t outSize)
         }
 
         /* 2. Check for .git directory */
-        snprintf(candidate, sizeof(candidate), "%s/.git", current);
+        snprintf(candidate, sizeof(candidate), hasTrailingSep ? "%s.git" : "%s/.git", current);
         if (directoryExists(candidate))
         {
             snprintf(outRoot, outSize, "%s", current);
             return 1;
+        }
+
+        /* Stop at POSIX root "/" or Windows drive root "C:\" */
+        if (strcmp(current, "/") == 0 ||
+            (curLen == 3 && current[1] == ':' && (current[2] == '\\' || current[2] == '/')))
+        {
+            break;
         }
 
         /* Find parent directory */
@@ -101,10 +123,15 @@ int workspaceDetectRoot(const char *startPath, char *outRoot, size_t outSize)
         if (lastSep == current)
         {
             current[1] = '\0';
-            break;
         }
-
-        *lastSep = '\0';
+        else if (lastSep == current + 2 && current[1] == ':')
+        {
+            current[3] = '\0';
+        }
+        else
+        {
+            *lastSep = '\0';
+        }
     }
 
     /* Fallback to startPath */
@@ -114,7 +141,7 @@ int workspaceDetectRoot(const char *startPath, char *outRoot, size_t outSize)
 
 int workspaceOpen(const char *path)
 {
-    if (!path || !*path)
+    if (!path || !*path || !directoryExists(path))
         return 0;
 
     char detectedRoot[WORKSPACE_PATH_MAX];

@@ -1,6 +1,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+
+#ifndef S_ISDIR
+#ifdef _S_IFDIR
+#define S_ISDIR(m) (((m) & _S_IFMT) == _S_IFDIR)
+#endif
+#endif
 
 #include "buffer_manager.h"
 #include "editor.h"
@@ -9,6 +16,8 @@
 #include "highlight.h"
 #include "git.h"
 #include "split.h"
+#include "search.h"
+#include "history.h"
 
 BufferManager bufferManager = {0};
 static int nextBufferId = 1;
@@ -18,6 +27,25 @@ extern Cursor cursor;
 extern Viewport viewport;
 extern char *currentFile;
 
+/* Weak hooks so standalone unit tests that omit search.c/history.c still link. */
+__attribute__((weak)) void clearSearchResults(void)
+{
+}
+
+__attribute__((weak)) void historySelectBuffer(int bufferId)
+{
+    (void)bufferId;
+}
+
+__attribute__((weak)) void historyRemoveBuffer(int bufferId)
+{
+    (void)bufferId;
+}
+
+__attribute__((weak)) void historyInitAll(void)
+{
+}
+
 static void extractBaseName(const char *path, char *out, size_t outSize)
 {
     if (!path || !*path)
@@ -26,16 +54,99 @@ static void extractBaseName(const char *path, char *out, size_t outSize)
         return;
     }
 
-    const char *lastSlash = strrchr(path, '/');
-    const char *lastBackslash = strrchr(path, '\\');
-    const char *base = path;
+    size_t len = strlen(path);
+    while (len > 1 && (path[len - 1] == '/' || path[len - 1] == '\\'))
+        len--;
 
-    if (lastSlash && lastSlash > base)
+    char temp[BUFFER_PATH_MAX];
+    if (len >= sizeof(temp))
+        len = sizeof(temp) - 1;
+    memcpy(temp, path, len);
+    temp[len] = '\0';
+
+    const char *lastSlash = strrchr(temp, '/');
+    const char *lastBackslash = strrchr(temp, '\\');
+    const char *base = temp;
+
+    if (lastSlash && lastSlash + 1 > base)
         base = lastSlash + 1;
-    if (lastBackslash && lastBackslash > base)
+    if (lastBackslash && lastBackslash + 1 > base)
         base = lastBackslash + 1;
 
-    snprintf(out, outSize, "%s", base);
+    snprintf(out, outSize, "%s", base[0] ? base : temp);
+}
+
+static void normalizePathForCompare(const char *path, char *out, size_t outSize)
+{
+    if (!path || !out || outSize == 0)
+        return;
+
+    char temp[BUFFER_PATH_MAX];
+    size_t tIdx = 0;
+    for (const char *p = path; *p && tIdx + 1 < sizeof(temp); p++)
+    {
+        char c = *p;
+#ifdef _WIN32
+        if (c == '\\')
+            c = '/';
+#endif
+        temp[tIdx++] = c;
+    }
+    temp[tIdx] = '\0';
+
+    /* Collapse '.', '..', and duplicate '/' segments lexically. */
+    const char *segs[128];
+    int segLens[128];
+    int segCount = 0;
+    int isAbs = (temp[0] == '/');
+
+    const char *cur = temp;
+    while (*cur)
+    {
+        while (*cur == '/')
+            cur++;
+        if (!*cur)
+            break;
+
+        const char *start = cur;
+        while (*cur && *cur != '/')
+            cur++;
+        int len = (int)(cur - start);
+
+        if (len == 1 && start[0] == '.')
+            continue;
+        if (len == 2 && start[0] == '.' && start[1] == '.')
+        {
+            if (segCount > 0 && !(segLens[segCount - 1] == 2 &&
+                segs[segCount - 1][0] == '.' && segs[segCount - 1][1] == '.'))
+            {
+                segCount--;
+                continue;
+            }
+            if (isAbs)
+                continue;
+        }
+        if (segCount < 128)
+        {
+            segs[segCount] = start;
+            segLens[segCount] = len;
+            segCount++;
+        }
+    }
+
+    size_t idx = 0;
+    if (isAbs && idx + 1 < outSize)
+        out[idx++] = '/';
+    for (int i = 0; i < segCount; i++)
+    {
+        if (i > 0 && idx + 1 < outSize)
+            out[idx++] = '/';
+        for (int j = 0; j < segLens[i] && idx + 1 < outSize; j++)
+            out[idx++] = segs[i][j];
+    }
+    if (idx == 0 && outSize > 1)
+        out[idx++] = '.';
+    out[idx] = '\0';
 }
 
 static void freeDocRows(Buffer *doc)
@@ -51,6 +162,8 @@ static void freeDocRows(Buffer *doc)
     free(doc->rows);
     doc->rows = NULL;
     doc->numRows = 0;
+    doc->endsWithNewline = 0;
+    doc->modified = 0;
 }
 
 static void initEmptyDoc(Buffer *doc)
@@ -81,22 +194,15 @@ static void initEmptyDoc(Buffer *doc)
 
 void bufferManagerInit(void)
 {
-    if (buffer.rows != NULL)
+    if (bufferManager.count > 0)
     {
-        int isManaged = 0;
-        for (int i = 0; i < bufferManager.count; i++)
-        {
-            if (buffer.rows == bufferManager.buffers[i].doc.rows)
-            {
-                isManaged = 1;
-                break;
-            }
-        }
-        if (!isManaged)
-        {
-            bufferFree();
-        }
+        bufferManagerSyncFromGlobal();
     }
+    else if (buffer.rows != NULL)
+    {
+        bufferFree();
+    }
+
     bufferManagerFreeAll();
     bufferManager.count = 1;
     bufferManager.activeIndex = 0;
@@ -109,11 +215,13 @@ void bufferManagerInit(void)
     initEmptyDoc(&fb->doc);
     fb->cursor.x = 0;
     fb->cursor.y = 0;
+    fb->cursor.desiredX = 0;
     fb->rowOffset = 0;
     fb->colOffset = 0;
 
     /* Sync active slot to global state */
     bufferManagerSyncToGlobal();
+    historySelectBuffer(fb->id);
 }
 
 int bufferManagerCount(void)
@@ -145,9 +253,20 @@ int bufferManagerFind(const char *filename)
     if (!filename || !*filename)
         return -1;
 
+    char targetNorm[BUFFER_PATH_MAX];
+    normalizePathForCompare(filename, targetNorm, sizeof(targetNorm));
+
     for (int i = 0; i < bufferManager.count; i++)
     {
+        if (bufferManager.buffers[i].filename[0] == '\0')
+            continue;
+
         if (strcmp(bufferManager.buffers[i].filename, filename) == 0)
+            return i;
+
+        char existingNorm[BUFFER_PATH_MAX];
+        normalizePathForCompare(bufferManager.buffers[i].filename, existingNorm, sizeof(existingNorm));
+        if (strcmp(existingNorm, targetNorm) == 0)
             return i;
     }
     return -1;
@@ -207,9 +326,13 @@ int bufferManagerSwitchTo(int index)
     if (index == bufferManager.activeIndex)
         return 0;
 
+    selectionClear();
+    clearSearchResults();
+
     bufferManagerSyncFromGlobal();
     bufferManager.activeIndex = index;
     bufferManagerSyncToGlobal();
+    historySelectBuffer(bufferManager.buffers[index].id);
 
     if (splitIsActive())
     {
@@ -231,8 +354,10 @@ int bufferManagerNext(void)
 
     int otherBuf = splitIsActive() ? splitLayout.panes[1 - splitLayout.activePane].bufferIndex : -1;
     int nextIdx = (bufferManager.activeIndex + 1) % bufferManager.count;
-    if (splitIsActive() && bufferManager.count > 2 && nextIdx == otherBuf)
+    if (splitIsActive() && nextIdx == otherBuf)
     {
+        if (bufferManager.count <= 2)
+            return 0;
         nextIdx = (nextIdx + 1) % bufferManager.count;
     }
     return bufferManagerSwitchTo(nextIdx);
@@ -245,8 +370,10 @@ int bufferManagerPrev(void)
 
     int otherBuf = splitIsActive() ? splitLayout.panes[1 - splitLayout.activePane].bufferIndex : -1;
     int prevIdx = (bufferManager.activeIndex - 1 + bufferManager.count) % bufferManager.count;
-    if (splitIsActive() && bufferManager.count > 2 && prevIdx == otherBuf)
+    if (splitIsActive() && prevIdx == otherBuf)
     {
+        if (bufferManager.count <= 2)
+            return 0;
         prevIdx = (prevIdx - 1 + bufferManager.count) % bufferManager.count;
     }
     return bufferManagerSwitchTo(prevIdx);
@@ -257,6 +384,8 @@ int bufferManagerNew(const char *optionalName)
     if (bufferManager.count >= BUFFER_MAX_COUNT)
         return -1;
 
+    selectionClear();
+    clearSearchResults();
     bufferManagerSyncFromGlobal();
 
     int newIdx = bufferManager.count;
@@ -279,12 +408,14 @@ int bufferManagerNew(const char *optionalName)
     initEmptyDoc(&fb->doc);
     fb->cursor.x = 0;
     fb->cursor.y = 0;
+    fb->cursor.desiredX = 0;
     fb->rowOffset = 0;
     fb->colOffset = 0;
 
     bufferManager.count++;
     bufferManager.activeIndex = newIdx;
     bufferManagerSyncToGlobal();
+    historySelectBuffer(fb->id);
 
     if (splitIsActive())
     {
@@ -305,6 +436,10 @@ int bufferManagerOpen(const char *filename)
     if (!filename || !*filename)
         return -1;
 
+    struct stat st;
+    if (stat(filename, &st) == 0 && S_ISDIR(st.st_mode))
+        return -1;
+
     /* Check if already open */
     int existing = bufferManagerFind(filename);
     if (existing >= 0)
@@ -321,6 +456,8 @@ int bufferManagerOpen(const char *filename)
         return existing;
     }
 
+    selectionClear();
+    clearSearchResults();
     bufferManagerSyncFromGlobal();
 
     /* If current buffer is single, untitled, empty, and unmodified, reuse it */
@@ -332,6 +469,7 @@ int bufferManagerOpen(const char *filename)
         (!splitIsActive() || bufferManager.activeIndex != otherPaneBuffer))
     {
         targetIdx = bufferManager.activeIndex;
+        historyRemoveBuffer(cur->id);
         freeDocRows(&cur->doc);
     }
     else if (bufferManager.count < BUFFER_MAX_COUNT)
@@ -354,10 +492,12 @@ int bufferManagerOpen(const char *filename)
     initEmptyDoc(&fb->doc);
     fb->cursor.x = 0;
     fb->cursor.y = 0;
+    fb->cursor.desiredX = 0;
     fb->rowOffset = 0;
     fb->colOffset = 0;
 
     bufferManagerSyncToGlobal();
+    historySelectBuffer(fb->id);
 
     if (splitIsActive())
     {
@@ -374,6 +514,7 @@ int bufferManagerOpen(const char *filename)
         viewport.colOffset = 0;
         cursor.x = 0;
         cursor.y = 0;
+        cursor.desiredX = 0;
         bufferManagerSyncFromGlobal();
         if (splitIsActive())
         {
@@ -393,6 +534,7 @@ int bufferManagerOpen(const char *filename)
     viewport.colOffset = 0;
     cursor.x = 0;
     cursor.y = 0;
+    cursor.desiredX = 0;
     bufferManagerSyncFromGlobal();
     if (splitIsActive())
     {
@@ -412,9 +554,12 @@ int bufferManagerClose(int index)
     if (index < 0 || index >= bufferManager.count)
         return 0;
 
+    selectionClear();
+    clearSearchResults();
     bufferManagerSyncFromGlobal();
 
     FileBuffer *closing = &bufferManager.buffers[index];
+    historyRemoveBuffer(closing->id);
     freeDocRows(&closing->doc);
 
     if (bufferManager.count == 1)
@@ -427,10 +572,12 @@ int bufferManagerClose(int index)
         initEmptyDoc(&closing->doc);
         closing->cursor.x = 0;
         closing->cursor.y = 0;
+        closing->cursor.desiredX = 0;
         closing->rowOffset = 0;
         closing->colOffset = 0;
         bufferManager.activeIndex = 0;
         bufferManagerSyncToGlobal();
+        historySelectBuffer(closing->id);
         highlightInit();
         gitRefreshStatus(NULL);
         return 1;
@@ -502,6 +649,7 @@ int bufferManagerClose(int index)
     }
 
     bufferManagerSyncToGlobal();
+    historySelectBuffer(bufferManager.buffers[bufferManager.activeIndex].id);
     highlightInit();
     gitRefreshStatus(currentFile);
     return 1;
@@ -514,13 +662,19 @@ int bufferManagerCloseActive(void)
 
 void bufferManagerFreeAll(void)
 {
+    if (bufferManager.count > 0)
+        bufferManagerSyncFromGlobal();
+
     for (int i = 0; i < bufferManager.count; i++)
     {
         freeDocRows(&bufferManager.buffers[i].doc);
     }
     memset(&bufferManager, 0, sizeof(bufferManager));
+    historyInitAll();
     buffer.rows = NULL;
     buffer.numRows = 0;
+    buffer.endsWithNewline = 0;
+    buffer.modified = 0;
 }
 
 const char *bufferManagerGetDisplayName(int index)
@@ -574,4 +728,3 @@ const char *bufferManagerGetLanguage(int index)
 
     return "Plain Text";
 }
-

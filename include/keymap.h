@@ -175,6 +175,35 @@ enum EditorAction
     /* Phase 13 — Claw Ecosystem Actions */
     CMD_MARKETPLACE,
     CMD_PACKAGE_MANAGER,
+
+    /* Phase 14 — Swarm Intelligence Actions */
+    CMD_SWARM_DASHBOARD,
+    CMD_SWARM_TASK_DISPATCH,
+
+    /* Phase 15 — Teamwork & Collaboration Actions */
+    CMD_TEAMWORK_CHAT,
+    CMD_TEAMWORK_PEERS,
+    CMD_TEAMWORK_TOGGLE,
+
+    /* Phase 16 — Project Planning & Goal Management Actions */
+    CMD_PLAN_DASHBOARD,
+    CMD_GOAL_TOGGLE,
+
+    /* Phase 17 — Turbo Boost & Performance Actions */
+    CMD_BOOST_TOGGLE,
+    CMD_BOOST_DASHBOARD,
+
+    /* Phase 18 — ClawOS System Convergence Actions */
+    CMD_OS_SYSTEM_INFO,
+
+    /* Clipboard & Document Navigation Actions */
+    CMD_COPY,
+    CMD_CUT,
+    CMD_PASTE,
+    CMD_PAGE_UP,
+    CMD_PAGE_DOWN,
+    CMD_FILE_START,
+    CMD_FILE_END,
 };
 
 #define KEYMAP_MAX_BINDINGS 256

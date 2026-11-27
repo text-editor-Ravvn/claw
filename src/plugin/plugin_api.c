@@ -19,7 +19,7 @@ int pluginRegisterCommand(
     PluginCommandFunc func
 )
 {
-    if (commandCount >= MAX_PLUGIN_COMMANDS)
+    if (!command || !func || commandCount >= MAX_PLUGIN_COMMANDS)
         return 0;
 
     strncpy(
@@ -44,6 +44,9 @@ PluginCommandFunc pluginFindCommand(
     const char *command
 )
 {
+    if (!command)
+        return NULL;
+
     for (int i = 0;
          i < commandCount;
          i++)
@@ -65,7 +68,7 @@ int pluginRegisterEvent(
     PluginCommandFunc func
 )
 {
-    if (handlerCount >= MAX_PLUGIN_EVENTS)
+    if (!func || handlerCount >= MAX_PLUGIN_EVENTS)
         return 0;
 
     handlers[handlerCount].event =
@@ -87,7 +90,7 @@ void pluginTriggerEvent(
          i < handlerCount;
          i++)
     {
-        if (handlers[i].event == event)
+        if (handlers[i].event == event && handlers[i].callback)
         {
             handlers[i].callback();
         }

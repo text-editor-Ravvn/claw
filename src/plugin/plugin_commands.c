@@ -145,6 +145,9 @@ void pluginExecute(
     const char *command
 )
 {
+    if (!command || !command[0])
+        return;
+
     Plugin *plugin =
         pluginFindByCommand(
             command
@@ -215,7 +218,11 @@ static void startupHook(void)
         pluginFindByCommand("hello");
 
     if (p)
+    {
+        if (!p->enabled || !p->allowEvents)
+            return;
         p->startupHooks++;
+    }
 
     pluginLog(
         "[STARTUP] Hello Plugin saw startup"
@@ -228,7 +235,11 @@ static void searchHook(void)
         pluginFindByCommand("hello");
 
     if (p)
+    {
+        if (!p->enabled || !p->allowEvents)
+            return;
         p->searchHooks++;
+    }
 
     pluginLog(
         "[SEARCH] Hello Plugin saw search"
@@ -241,7 +252,11 @@ static void saveHook(void)
         pluginFindByCommand("hello");
 
     if (p)
+    {
+        if (!p->enabled || !p->allowEvents)
+            return;
         p->saveHooks++;
+    }
 
     pluginLog(
         "[SAVE] Hello Plugin saw save"
@@ -254,7 +269,11 @@ static void exitHook(void)
         pluginFindByCommand("hello");
 
     if (p)
+    {
+        if (!p->enabled || !p->allowEvents)
+            return;
         p->exitHooks++;
+    }
 
     pluginLog(
         "[EXIT] Hello Plugin saw exit"
@@ -265,13 +284,16 @@ void pluginShowInfo(void)
 {
     static int current = 0;
 
-    if (pluginCountValue == 0)
+    if (pluginCountValue <= 0)
     {
         editorSetStatusMessage(
             "No plugins loaded"
         );
         return;
     }
+
+    if (current < 0 || current >= pluginCountValue)
+        current = 0;
 
     Plugin *p = &plugins[current];
 

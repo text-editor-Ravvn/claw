@@ -438,12 +438,13 @@ int packageExtractArchive(const char *packageFile, const char *targetDir, const 
     free(manifestJson);
 
     /* Verify signature if requested */
-    if (expectedSecretKey && mf.signature[0])
+    if (expectedSecretKey && expectedSecretKey[0])
     {
-        if (!packageVerifySignature(mf.checksum, strlen(mf.checksum), mf.signature, expectedSecretKey))
+        if (!mf.signature[0] ||
+            !packageVerifySignature(mf.checksum, strlen(mf.checksum), mf.signature, expectedSecretKey))
         {
             fclose(fp);
-            return 0; /* Signature verification failed! */
+            return 0; /* Signature missing or verification failed! */
         }
     }
 

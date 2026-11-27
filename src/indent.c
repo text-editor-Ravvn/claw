@@ -5,6 +5,8 @@
 #include "buffer.h"
 #include "cursor.h"
 #include "config.h"
+#include "history.h"
+#include "search.h"
 
 extern Buffer buffer;
 
@@ -16,36 +18,28 @@ static int getTabWidth(void)
 
 int getIndentationLevel(const char *line)
 {
-    int count = 0;
+    if (!line)
+        return 0;
 
-    while (
-        line[count] == ' ' ||
-        line[count] == '\t'
-    )
-    {
+    int count = 0;
+    while (line[count] == ' ' || line[count] == '\t')
         count++;
-    }
 
     return count;
 }
 
 void indentLine(void)
 {
-    if (
-        cursor.y < 0 ||
-        cursor.y >= buffer.numRows
-    )
+    if (cursor.y < 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return;
 
     Row *row = &buffer.rows[cursor.y];
     int tabWidth = getTabWidth();
 
-    char *newChars =
-        realloc(
-            row->chars,
-            (size_t)row->size +
-            tabWidth + 1
-        );
+    char *newChars = realloc(
+        row->chars,
+        (size_t)row->size + (size_t)tabWidth + 1
+    );
 
     if (!newChars)
         return;
@@ -58,16 +52,13 @@ void indentLine(void)
         (size_t)row->size + 1
     );
 
-    memset(
-        row->chars,
-        ' ',
-        tabWidth
-    );
+    memset(row->chars, ' ', (size_t)tabWidth);
+
+    for (int i = 0; i < tabWidth; i++)
+        historyPushInsert(cursor.y, i, ' ');
 
     row->size += tabWidth;
-
     cursor.x += tabWidth;
-
     if (cursor.x > row->size)
         cursor.x = row->size;
 
@@ -76,32 +67,40 @@ void indentLine(void)
     row->hlSize = 0;
 
     buffer.modified = 1;
+    refreshSearchMatches();
 }
 
 void unindentLine(void)
 {
-    if (
-        cursor.y < 0 ||
-        cursor.y >= buffer.numRows
-    )
+    if (cursor.y < 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return;
 
     Row *row = &buffer.rows[cursor.y];
-    int tabWidth = getTabWidth();
+    if (row->size <= 0 || !row->chars)
+        return;
 
+    int tabWidth = getTabWidth();
     int removeCount = 0;
 
-    while (
-        removeCount < tabWidth &&
-        removeCount < row->size &&
-        row->chars[removeCount] == ' '
-    )
+    if (row->chars[0] == '\t')
     {
-        removeCount++;
+        removeCount = 1;
+    }
+    else
+    {
+        while (removeCount < tabWidth &&
+               removeCount < row->size &&
+               row->chars[removeCount] == ' ')
+        {
+            removeCount++;
+        }
     }
 
     if (removeCount == 0)
         return;
+
+    for (int i = removeCount - 1; i >= 0; i--)
+        historyPushDelete(cursor.y, i, row->chars[i]);
 
     memmove(
         row->chars,
@@ -121,4 +120,5 @@ void unindentLine(void)
     row->hlSize = 0;
 
     buffer.modified = 1;
+    refreshSearchMatches();
 }

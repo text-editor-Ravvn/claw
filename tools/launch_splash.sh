@@ -18,13 +18,7 @@ if [ -n "${WSL_DISTRO_NAME:-}" ]; then
         WINDOWS_REPO_DIR="$(wslpath -w "$REPO_DIR")" || exit 1
 
         powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \
-          "& { \$py = (Get-Command py, python -All -ErrorAction SilentlyContinue | Where-Object { \$_.Source -notmatch 'WindowsApps' } | Select-Object -First 1); if (\$py) { if (\$py.Name -like 'py*') { & \$py.Source -3 '${WINDOWS_REPO_DIR}\\tools\\claw_splash.py' } else { & \$py.Source '${WINDOWS_REPO_DIR}\\tools\\claw_splash.py' } } else { & '${WINDOWS_REPO_DIR}\\tools\\launch_splash.ps1' } }"
-        
-        if [ $? -eq 0 ]; then
-            exit 0
-        fi
-
-        powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${WINDOWS_REPO_DIR}\\tools\\launch_splash.ps1"
+          "& { \$py = (Get-Command py, python -All -ErrorAction SilentlyContinue | Where-Object { \$_.Source -notmatch 'WindowsApps' } | Select-Object -First 1); if (-not \$py) { exit 1 }; if (\$py.Name -like 'py*') { & \$py.Source -3 '${WINDOWS_REPO_DIR}\\tools\\claw_splash.py' } else { & \$py.Source '${WINDOWS_REPO_DIR}\\tools\\claw_splash.py' }; exit \$LASTEXITCODE }" >/dev/null 2>&1
         exit $?
     fi
 fi

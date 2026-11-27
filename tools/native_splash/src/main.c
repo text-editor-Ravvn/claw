@@ -33,9 +33,10 @@ static void usage(FILE *f, const char *name) {
 }
 
 static int parse_positive_int(const char *s, int *out) {
+    if (!s || !*s) return 0;
     char *end = NULL;
     long v = strtol(s, &end, 10);
-    if (!s || !*s || !end || *end || v < 1 || v > 10000) return 0;
+    if (!end || *end || v < 1 || v > 10000) return 0;
     *out = (int)v;
     return 1;
 }

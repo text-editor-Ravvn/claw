@@ -109,8 +109,8 @@ void lspCompletionDraw(void)
         screenRow = cursor.y - viewport.rowOffset - 8;
     if (screenRow < 2)
         screenRow = 2;
-    if (screenCol + 45 >= viewport.screenCols)
-        screenCol = viewport.screenCols - 45;
+    if (screenCol + 52 >= viewport.screenCols)
+        screenCol = viewport.screenCols - 52;
     if (screenCol < 1)
         screenCol = 1;
 
@@ -434,15 +434,27 @@ void lspReferencesHandleKey(int key, int modifiers)
             {
                 if (!currentFile || strcmp(currentFile, loc->file) != 0)
                 {
-                    bufferManagerOpen(loc->file);
+                    if (!bufferManagerOpen(loc->file))
+                    {
+                        editorSetStatusMessage("Could not open reference file");
+                        return;
+                    }
                 }
-                if (loc->line > 0 && loc->line <= buffer.numRows)
+                if (buffer.numRows > 0 && loc->line > 0)
                 {
-                    cursor.y = loc->line - 1;
-                    cursor.x = loc->col > 0 ? loc->col - 1 : 0;
+                    cursor.y = (loc->line <= buffer.numRows) ? loc->line - 1 : buffer.numRows - 1;
+                    int rowLen = buffer.rows[cursor.y].size;
+                    cursor.x = (loc->col > 0) ? loc->col - 1 : 0;
+                    if (cursor.x > rowLen)
+                        cursor.x = rowLen;
                     viewport.rowOffset = cursor.y - (viewport.screenRows / 2);
                     if (viewport.rowOffset < 0)
                         viewport.rowOffset = 0;
+                }
+                else
+                {
+                    cursor.y = 0;
+                    cursor.x = 0;
                 }
             }
         }

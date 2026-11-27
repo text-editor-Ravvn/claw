@@ -1,6 +1,8 @@
 #ifndef SEARCH_H
 #define SEARCH_H
 
+#define SEARCH_MAX_MATCHES 4096
+
 typedef struct
 {
     int active;
@@ -13,8 +15,8 @@ typedef struct
     char replacement[128];
     int replacementLength;
 
-    int matchRows[256];
-    int matchCols[256];
+    int matchRows[SEARCH_MAX_MATCHES];
+    int matchCols[SEARCH_MAX_MATCHES];
 
     int matchCount;
     int currentMatch;

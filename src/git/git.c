@@ -20,7 +20,13 @@ char gitBranch[128] = "";
 /* Gutter change indicators table */
 static char gutterStatus[GIT_MAX_GUTTER_LINES] = {0};
 
-/* Shell argument escaping helper: safely wraps in single-quotes and escapes inner single-quotes */
+#ifdef _WIN32
+#define GIT_DEVNULL "nul"
+#else
+#define GIT_DEVNULL "/dev/null"
+#endif
+
+/* Shell argument escaping helper */
 void gitEscapeShellArg(const char *src, char *dst, size_t dstSize)
 {
     if (!dst || dstSize < 3)
@@ -29,6 +35,43 @@ void gitEscapeShellArg(const char *src, char *dst, size_t dstSize)
         return;
     }
 
+#ifdef _WIN32
+    if (!src)
+    {
+        snprintf(dst, dstSize, "\"\"");
+        return;
+    }
+
+    size_t outIdx = 0;
+    dst[outIdx++] = '"';
+
+    for (size_t i = 0; src[i] != '\0' && outIdx + 3 < dstSize; i++)
+    {
+        if (src[i] == '"' || src[i] == '\\')
+        {
+            dst[outIdx++] = '\\';
+            dst[outIdx++] = src[i];
+        }
+        else if (src[i] == '\r' || src[i] == '\n')
+        {
+            dst[outIdx++] = ' ';
+        }
+        else
+        {
+            dst[outIdx++] = src[i];
+        }
+    }
+
+    if (outIdx < dstSize - 1)
+    {
+        dst[outIdx++] = '"';
+        dst[outIdx] = '\0';
+    }
+    else
+    {
+        dst[dstSize - 1] = '\0';
+    }
+#else
     if (!src)
     {
         snprintf(dst, dstSize, "''");
@@ -61,6 +104,21 @@ void gitEscapeShellArg(const char *src, char *dst, size_t dstSize)
     else
     {
         dst[dstSize - 1] = '\0';
+    }
+#endif
+}
+
+static void gitCmdPrefix(char *dst, size_t dstSize)
+{
+    if (repositoryRoot[0] != '\0')
+    {
+        char escRoot[PATH_MAX + 128];
+        gitEscapeShellArg(repositoryRoot, escRoot, sizeof(escRoot));
+        snprintf(dst, dstSize, "git -C %s", escRoot);
+    }
+    else
+    {
+        snprintf(dst, dstSize, "git");
     }
 }
 
@@ -277,7 +335,11 @@ int gitCurrentBranch(char *branch, int size)
     }
 
     /* Fallback to git rev-parse */
-    FILE *pfp = popen("git rev-parse --abbrev-ref HEAD 2>/dev/null", "r");
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char revCmd[PATH_MAX + 256];
+    snprintf(revCmd, sizeof(revCmd), "%s rev-parse --abbrev-ref HEAD 2>" GIT_DEVNULL, prefix);
+    FILE *pfp = popen(revCmd, "r");
     if (pfp)
     {
         if (fgets(currentBranch, sizeof(currentBranch), pfp))
@@ -310,10 +372,12 @@ int gitFileTracked(const char *filename)
     if (!filename || !gitIsRepository())
         return 0;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escaped[1024];
     gitEscapeShellArg(filename, escaped, sizeof(escaped));
-    char command[1200];
-    snprintf(command, sizeof(command), "git ls-files --error-unmatch -- %s > /dev/null 2>&1", escaped);
+    char command[PATH_MAX + 1280];
+    snprintf(command, sizeof(command), "%s ls-files --error-unmatch -- %s > " GIT_DEVNULL " 2>&1", prefix, escaped);
     return system(command) == 0;
 }
 
@@ -322,10 +386,12 @@ int gitFileModified(const char *filename)
     if (!filename || !gitIsRepository())
         return 0;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escaped[1024];
     gitEscapeShellArg(filename, escaped, sizeof(escaped));
-    char command[1200];
-    snprintf(command, sizeof(command), "git diff --quiet -- %s", escaped);
+    char command[PATH_MAX + 1280];
+    snprintf(command, sizeof(command), "%s diff --quiet -- %s", prefix, escaped);
     return system(command) != 0;
 }
 
@@ -357,10 +423,12 @@ int gitAddFile(const char *filename)
     if (!filename)
         return 0;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escaped[1024];
     gitEscapeShellArg(filename, escaped, sizeof(escaped));
-    char command[1200];
-    snprintf(command, sizeof(command), "git add -- %s > /dev/null 2>&1", escaped);
+    char command[PATH_MAX + 1280];
+    snprintf(command, sizeof(command), "%s add -- %s > " GIT_DEVNULL " 2>&1", prefix, escaped);
     return system(command) == 0;
 }
 
@@ -369,10 +437,12 @@ int gitRestoreFile(const char *filename)
     if (!filename)
         return 0;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escaped[1024];
     gitEscapeShellArg(filename, escaped, sizeof(escaped));
-    char command[1200];
-    snprintf(command, sizeof(command), "git restore -- %s > /dev/null 2>&1", escaped);
+    char command[PATH_MAX + 1280];
+    snprintf(command, sizeof(command), "%s restore -- %s > " GIT_DEVNULL " 2>&1", prefix, escaped);
     return system(command) == 0;
 }
 
@@ -381,10 +451,12 @@ int gitUnstageFile(const char *filename)
     if (!filename || !gitIsRepository())
         return 0;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escaped[1024];
     gitEscapeShellArg(filename, escaped, sizeof(escaped));
-    char command[1200];
-    snprintf(command, sizeof(command), "git restore --staged -- %s > /dev/null 2>&1", escaped);
+    char command[PATH_MAX + 1280];
+    snprintf(command, sizeof(command), "%s restore --staged -- %s > " GIT_DEVNULL " 2>&1", prefix, escaped);
     return system(command) == 0;
 }
 
@@ -393,12 +465,14 @@ int gitBlameFile(const char *filename, const char *outputFile)
     if (!filename || !outputFile || !gitIsRepository())
         return 0;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escFile[1024];
     char escOut[1024];
     gitEscapeShellArg(filename, escFile, sizeof(escFile));
     gitEscapeShellArg(outputFile, escOut, sizeof(escOut));
-    char command[2200];
-    snprintf(command, sizeof(command), "git blame -- %s > %s 2>/dev/null", escFile, escOut);
+    char command[PATH_MAX + 2300];
+    snprintf(command, sizeof(command), "%s blame -- %s > %s 2>" GIT_DEVNULL, prefix, escFile, escOut);
     return system(command) == 0;
 }
 
@@ -420,8 +494,13 @@ int gitRefreshRepo(GitRepoStatus *outStatus)
     outStatus->root[sizeof(outStatus->root) - 1] = '\0';
     gitCurrentBranch(outStatus->branch, sizeof(outStatus->branch));
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char cmd[PATH_MAX + 512];
+
     /* Check upstream and ahead/behind count */
-    FILE *upFp = popen("git rev-parse --abbrev-ref --symbolic-full-name @{u} 2>/dev/null", "r");
+    snprintf(cmd, sizeof(cmd), "%s rev-parse --abbrev-ref --symbolic-full-name @{u} 2>" GIT_DEVNULL, prefix);
+    FILE *upFp = popen(cmd, "r");
     if (upFp)
     {
         if (fgets(outStatus->upstream, sizeof(outStatus->upstream), upFp))
@@ -433,7 +512,8 @@ int gitRefreshRepo(GitRepoStatus *outStatus)
 
     if (outStatus->upstream[0])
     {
-        FILE *cntFp = popen("git rev-list --left-right --count HEAD...@{u} 2>/dev/null", "r");
+        snprintf(cmd, sizeof(cmd), "%s rev-list --left-right --count HEAD...@{u} 2>" GIT_DEVNULL, prefix);
+        FILE *cntFp = popen(cmd, "r");
         if (cntFp)
         {
             int ah = 0, bh = 0;
@@ -447,7 +527,8 @@ int gitRefreshRepo(GitRepoStatus *outStatus)
     }
 
     /* Stash count */
-    FILE *stFp = popen("git stash list 2>/dev/null", "r");
+    snprintf(cmd, sizeof(cmd), "%s stash list 2>" GIT_DEVNULL, prefix);
+    FILE *stFp = popen(cmd, "r");
     if (stFp)
     {
         char sLine[256];
@@ -459,7 +540,8 @@ int gitRefreshRepo(GitRepoStatus *outStatus)
     }
 
     /* Changed files via git -c core.quotepath=false status --porcelain=v1 -u */
-    FILE *statFp = popen("git -c core.quotepath=false status --porcelain=v1 -u 2>/dev/null", "r");
+    snprintf(cmd, sizeof(cmd), "%s -c core.quotepath=false status --porcelain=v1 -u 2>" GIT_DEVNULL, prefix);
+    FILE *statFp = popen(cmd, "r");
     if (statFp)
     {
         char line[1024];
@@ -553,7 +635,11 @@ int gitStageAll(void)
     if (!gitIsRepository())
         return 0;
 
-    return system("git add -A > /dev/null 2>&1") == 0;
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char cmd[PATH_MAX + 256];
+    snprintf(cmd, sizeof(cmd), "%s add -A > " GIT_DEVNULL " 2>&1", prefix);
+    return system(cmd) == 0;
 }
 
 int gitUnstageAll(void)
@@ -561,7 +647,11 @@ int gitUnstageAll(void)
     if (!gitIsRepository())
         return 0;
 
-    return system("git restore --staged . > /dev/null 2>&1") == 0;
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char cmd[PATH_MAX + 256];
+    snprintf(cmd, sizeof(cmd), "%s restore --staged . > " GIT_DEVNULL " 2>&1", prefix);
+    return system(cmd) == 0;
 }
 
 int gitDiscardFile(const char *filename)
@@ -587,10 +677,12 @@ int gitCommit(const char *message)
     fprintf(tmp, "%s\n", message);
     fclose(tmp);
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escPath[PATH_MAX + 128];
     gitEscapeShellArg(tmpPath, escPath, sizeof(escPath));
-    char cmd[PATH_MAX + 256];
-    snprintf(cmd, sizeof(cmd), "git commit -F %s > /dev/null 2>&1", escPath);
+    char cmd[PATH_MAX * 2 + 320];
+    snprintf(cmd, sizeof(cmd), "%s commit -F %s > " GIT_DEVNULL " 2>&1", prefix, escPath);
 
     int res = system(cmd);
     remove(tmpPath);
@@ -606,7 +698,11 @@ int gitListBranches(GitBranchEntry *branches, int maxBranches, int *count)
     if (!gitIsRepository())
         return 0;
 
-    FILE *fp = popen("git branch -a --format=\"%(HEAD)%(refname:short)|%(upstream:short)\" 2>/dev/null", "r");
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char cmd[PATH_MAX + 320];
+    snprintf(cmd, sizeof(cmd), "%s branch -a --format=\"%%(HEAD)%%(refname:short)|%%(upstream:short)\" 2>" GIT_DEVNULL, prefix);
+    FILE *fp = popen(cmd, "r");
     if (!fp)
         return 0;
 
@@ -666,10 +762,12 @@ int gitSwitchBranch(const char *branchName)
     if (!branchName || !gitIsRepository())
         return 0;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escaped[384];
     gitEscapeShellArg(branchName, escaped, sizeof(escaped));
-    char command[512];
-    snprintf(command, sizeof(command), "git checkout %s > /dev/null 2>&1", escaped);
+    char command[PATH_MAX + 640];
+    snprintf(command, sizeof(command), "%s checkout %s > " GIT_DEVNULL " 2>&1", prefix, escaped);
     return system(command) == 0;
 }
 
@@ -678,13 +776,15 @@ int gitCreateBranch(const char *branchName, int checkout)
     if (!branchName || !gitIsRepository())
         return 0;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escaped[384];
     gitEscapeShellArg(branchName, escaped, sizeof(escaped));
-    char command[512];
+    char command[PATH_MAX + 640];
     if (checkout)
-        snprintf(command, sizeof(command), "git checkout -b %s > /dev/null 2>&1", escaped);
+        snprintf(command, sizeof(command), "%s checkout -b %s > " GIT_DEVNULL " 2>&1", prefix, escaped);
     else
-        snprintf(command, sizeof(command), "git branch %s > /dev/null 2>&1", escaped);
+        snprintf(command, sizeof(command), "%s branch %s > " GIT_DEVNULL " 2>&1", prefix, escaped);
 
     return system(command) == 0;
 }
@@ -694,10 +794,12 @@ int gitDeleteBranch(const char *branchName, int force)
     if (!branchName || !gitIsRepository())
         return 0;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escaped[384];
     gitEscapeShellArg(branchName, escaped, sizeof(escaped));
-    char command[512];
-    snprintf(command, sizeof(command), "git branch %s %s > /dev/null 2>&1", force ? "-D" : "-d", escaped);
+    char command[PATH_MAX + 640];
+    snprintf(command, sizeof(command), "%s branch %s %s > " GIT_DEVNULL " 2>&1", prefix, force ? "-D" : "-d", escaped);
     return system(command) == 0;
 }
 
@@ -710,7 +812,11 @@ int gitListStashes(GitStashEntry *stashes, int maxStashes, int *count)
     if (!gitIsRepository())
         return 0;
 
-    FILE *fp = popen("git stash list --format=\"%gd|%gs|%cr\" 2>/dev/null", "r");
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char cmd[PATH_MAX + 320];
+    snprintf(cmd, sizeof(cmd), "%s stash list --format=\"%%gd|%%gs|%%cr\" 2>" GIT_DEVNULL, prefix);
+    FILE *fp = popen(cmd, "r");
     if (!fp)
         return 0;
 
@@ -765,16 +871,18 @@ int gitStashSave(const char *message)
     if (!gitIsRepository())
         return 0;
 
-    char command[1200];
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char command[PATH_MAX + 1280];
     if (message && strlen(message) > 0)
     {
         char escaped[1024];
         gitEscapeShellArg(message, escaped, sizeof(escaped));
-        snprintf(command, sizeof(command), "git stash push -m %s > /dev/null 2>&1", escaped);
+        snprintf(command, sizeof(command), "%s stash push -m %s > " GIT_DEVNULL " 2>&1", prefix, escaped);
     }
     else
     {
-        snprintf(command, sizeof(command), "git stash push > /dev/null 2>&1");
+        snprintf(command, sizeof(command), "%s stash push > " GIT_DEVNULL " 2>&1", prefix);
     }
 
     return system(command) == 0;
@@ -785,8 +893,10 @@ int gitStashPop(int index)
     if (!gitIsRepository() || index < 0)
         return 0;
 
-    char command[256];
-    snprintf(command, sizeof(command), "git stash pop \"stash@{%d}\" > /dev/null 2>&1", index);
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char command[PATH_MAX + 320];
+    snprintf(command, sizeof(command), "%s stash pop \"stash@{%d}\" > " GIT_DEVNULL " 2>&1", prefix, index);
     return system(command) == 0;
 }
 
@@ -795,8 +905,10 @@ int gitStashApply(int index)
     if (!gitIsRepository() || index < 0)
         return 0;
 
-    char command[256];
-    snprintf(command, sizeof(command), "git stash apply \"stash@{%d}\" > /dev/null 2>&1", index);
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char command[PATH_MAX + 320];
+    snprintf(command, sizeof(command), "%s stash apply \"stash@{%d}\" > " GIT_DEVNULL " 2>&1", prefix, index);
     return system(command) == 0;
 }
 
@@ -805,8 +917,10 @@ int gitStashDrop(int index)
     if (!gitIsRepository() || index < 0)
         return 0;
 
-    char command[256];
-    snprintf(command, sizeof(command), "git stash drop \"stash@{%d}\" > /dev/null 2>&1", index);
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char command[PATH_MAX + 320];
+    snprintf(command, sizeof(command), "%s stash drop \"stash@{%d}\" > " GIT_DEVNULL " 2>&1", prefix, index);
     return system(command) == 0;
 }
 
@@ -819,8 +933,10 @@ int gitGetLog(GitCommitEntry *entries, int maxEntries, int *count)
     if (!gitIsRepository())
         return 0;
 
-    char cmd[256];
-    snprintf(cmd, sizeof(cmd), "git log -n %d --format=\"%%h|%%an|%%ad|%%s\" --date=short 2>/dev/null", maxEntries);
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char cmd[PATH_MAX + 320];
+    snprintf(cmd, sizeof(cmd), "%s log -n %d --format=\"%%h|%%an|%%ad|%%s\" --date=short 2>" GIT_DEVNULL, prefix, maxEntries);
     FILE *fp = popen(cmd, "r");
     if (!fp)
         return 0;
@@ -889,10 +1005,12 @@ int gitGetCommitDetails(const char *hash, char *detailsBuf, size_t bufSize)
         return 0;
 
     detailsBuf[0] = '\0';
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escHash[256];
     gitEscapeShellArg(hash, escHash, sizeof(escHash));
-    char cmd[512];
-    snprintf(cmd, sizeof(cmd), "git show --stat -p %s 2>/dev/null", escHash);
+    char cmd[PATH_MAX + 512];
+    snprintf(cmd, sizeof(cmd), "%s show --stat -p %s 2>" GIT_DEVNULL, prefix, escHash);
 
     FILE *fp = popen(cmd, "r");
     if (!fp)
@@ -918,19 +1036,21 @@ int gitGetDiffText(const char *filename, int staged, char *diffBuf, size_t bufSi
         return 0;
 
     diffBuf[0] = '\0';
-    char cmd[1200];
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
+    char cmd[PATH_MAX + 1280];
 
     if (filename && strlen(filename) > 0)
     {
         char escFile[1024];
         gitEscapeShellArg(filename, escFile, sizeof(escFile));
-        snprintf(cmd, sizeof(cmd), "git diff %s -- %s 2>/dev/null",
-                 staged ? "--cached" : "", escFile);
+        snprintf(cmd, sizeof(cmd), "%s diff %s -- %s 2>" GIT_DEVNULL,
+                 prefix, staged ? "--cached" : "", escFile);
     }
     else
     {
-        snprintf(cmd, sizeof(cmd), "git diff %s 2>/dev/null",
-                 staged ? "--cached" : "");
+        snprintf(cmd, sizeof(cmd), "%s diff %s 2>" GIT_DEVNULL,
+                 prefix, staged ? "--cached" : "");
     }
 
     FILE *fp = popen(cmd, "r");
@@ -966,10 +1086,12 @@ void gitGutterRefresh(const char *filename)
     if (!filename || !gitIsRepository())
         return;
 
+    char prefix[PATH_MAX + 160];
+    gitCmdPrefix(prefix, sizeof(prefix));
     char escFile[1024];
     gitEscapeShellArg(filename, escFile, sizeof(escFile));
-    char cmd[1200];
-    snprintf(cmd, sizeof(cmd), "git diff -U0 -- %s 2>/dev/null", escFile);
+    char cmd[PATH_MAX + 1280];
+    snprintf(cmd, sizeof(cmd), "%s diff -U0 -- %s 2>" GIT_DEVNULL, prefix, escFile);
 
     FILE *fp = popen(cmd, "r");
     if (!fp)

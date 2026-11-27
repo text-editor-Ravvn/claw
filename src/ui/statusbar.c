@@ -14,6 +14,9 @@
 #include "config.h"
 #include "buffer_manager.h"
 #include "split.h"
+#include "teamwork.h"
+#include "boost.h"
+#include "plan.h"
 
 extern Buffer buffer;
 extern Cursor cursor;
@@ -49,12 +52,16 @@ void drawStatusBar(void)
         );
     }
 
+    int visCol = (cursor.y >= 0 && cursor.y < buffer.numRows && buffer.rows)
+                     ? viewportVisualCol(&buffer.rows[cursor.y], cursor.x)
+                     : cursor.x;
+
     snprintf(
         right,
         sizeof(right),
         "Ln %d, Col %d",
         cursor.y + 1,
-        cursor.x + 1
+        visCol + 1
     );
 
     int leftLen = (int)strlen(left);
@@ -64,7 +71,11 @@ void drawStatusBar(void)
     if (maxLeft < 0)
         maxLeft = 0;
     if (leftLen > maxLeft)
+    {
         leftLen = maxLeft;
+        while (leftLen > 0 && ((unsigned char)left[leftLen] & 0xC0) == 0x80)
+            leftLen--;
+    }
 
     int padding = viewport.screenCols - leftLen - rightLen;
     if (padding < 0)
@@ -101,17 +112,22 @@ void drawStatusBar(void)
     #define APPEND_FIELD(...)                                                   \
     do                                                                      \
     {                                                                       \
-        int written = snprintf(                                             \
-            left + used, sizeof(left) - used, "%s", separator);             \
-        if (written < 0 || (size_t)written >= sizeof(left) - used)           \
+        char fieldBuf[256];                                                 \
+        int fieldLen = snprintf(fieldBuf, sizeof(fieldBuf), __VA_ARGS__);   \
+        if (fieldLen < 0)                                                   \
             goto statusbar_done;                                            \
-        used += (size_t)written;                                            \
+        size_t sepLen = strlen(separator);                                  \
+        size_t copyLen = (size_t)fieldLen < sizeof(fieldBuf)                \
+                             ? (size_t)fieldLen                             \
+                             : sizeof(fieldBuf) - 1;                        \
+        if (used + sepLen + copyLen >= sizeof(left))                        \
+            goto statusbar_done;                                            \
+        memcpy(left + used, separator, sepLen);                             \
+        used += sepLen;                                                     \
+        memcpy(left + used, fieldBuf, copyLen);                             \
+        used += copyLen;                                                    \
+        left[used] = '\0';                                                  \
         separator = " | ";                                                  \
-        written = snprintf(                                                 \
-            left + used, sizeof(left) - used, __VA_ARGS__);                 \
-        if (written < 0 || (size_t)written >= sizeof(left) - used)           \
-            goto statusbar_done;                                            \
-        used += (size_t)written;                                            \
     } while (0)
 
     if (configStatusbarShowVersion())
@@ -176,15 +192,32 @@ void drawStatusBar(void)
     if (configStatusbarShowLineCount())
         APPEND_FIELD("%d Lines", buffer.numRows);
 
+    if (teamworkIsConnected())
+        APPEND_FIELD("Team:%s (%d peers)", teamworkGetSessionName(), teamworkPeerCount());
+
+    if (boostIsEnabled())
+        APPEND_FIELD("Boost:ON");
+
+    if (planGetGoalCount() > 0)
+    {
+        char planSummary[32];
+        planGetSummaryString(planSummary, sizeof(planSummary));
+        APPEND_FIELD("%s", planSummary);
+    }
+
     statusbar_done:
     #undef APPEND_FIELD
+
+    int visCol = (cursor.y >= 0 && cursor.y < buffer.numRows && buffer.rows)
+                     ? viewportVisualCol(&buffer.rows[cursor.y], cursor.x)
+                     : cursor.x;
 
     snprintf(
         right,
         sizeof(right),
         "Ln %d, Col %d",
         cursor.y + 1,
-        cursor.x + 1
+        visCol + 1
     );
 
     int leftLen = (int)strlen(left);
@@ -194,7 +227,11 @@ void drawStatusBar(void)
     if (maxLeft < 0)
         maxLeft = 0;
     if (leftLen > maxLeft)
+    {
         leftLen = maxLeft;
+        while (leftLen > 0 && ((unsigned char)left[leftLen] & 0xC0) == 0x80)
+            leftLen--;
+    }
 
     int padding = viewport.screenCols - leftLen - rightLen;
     if (padding < 0)

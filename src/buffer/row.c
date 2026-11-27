@@ -2,11 +2,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 #include "buffer.h"
 #include "cursor.h"
 #include "history.h"
 #include "config.h"
 #include "search.h"
+
+__attribute__((weak)) int pasteIsActive(void)
+{
+    return 0;
+}
 
 extern Buffer buffer;
 
@@ -18,6 +24,33 @@ static char defaultIndentTrigger(void) { return '{'; }
 const char *(*clawCommentPrefixHook)(void) = defaultCommentPrefix;
 const char *(*clawCommentSuffixHook)(void) = defaultCommentSuffix;
 char (*clawIndentTriggerHook)(void) = defaultIndentTrigger;
+
+static int isUtf8ContinuationByte(unsigned char c)
+{
+    return (c & 0xC0) == 0x80;
+}
+
+static void invalidateRowHighlight(Row *row)
+{
+    if (!row)
+        return;
+    free(row->hl);
+    row->hl = NULL;
+    row->hlSize = 0;
+}
+
+static void recordRowReplaceUndo(
+    int rowIdx,
+    const char *oldChars,
+    int oldSize,
+    const char *newChars,
+    int newSize)
+{
+    for (int i = oldSize - 1; i >= 0; i--)
+        historyPushDelete(rowIdx, i, oldChars[i]);
+    for (int i = 0; i < newSize; i++)
+        historyPushInsert(rowIdx, i, newChars[i]);
+}
 
 static char getLastNonWhitespaceChar(const char *chars, int len, const char *singleLineComment)
 {
@@ -110,14 +143,13 @@ char matchingDelimiter(char c)
 
 void insertPair(char opening, char closing)
 {
-    if (cursor.y < 0 || cursor.y >= buffer.numRows)
+    if (cursor.y < 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return;
 
     Row *row = &buffer.rows[cursor.y];
 
     if (cursor.x < 0)
         cursor.x = 0;
-
     if (cursor.x > row->size)
         cursor.x = row->size;
 
@@ -131,16 +163,22 @@ void insertPair(char opening, char closing)
 
 int handleSmartCharacter(char c)
 {
-    if (cursor.y < 0 || cursor.y >= buffer.numRows)
+    if (pasteIsActive())
+        return 0;
+
+    if (cursor.y < 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return 0;
 
     Row *row = &buffer.rows[cursor.y];
+    if (cursor.x < 0)
+        cursor.x = 0;
+    if (cursor.x > row->size)
+        cursor.x = row->size;
 
     /* Smart closing brace alignment */
     if (c == '}')
     {
         int onlySpaces = 1;
-
         for (int i = 0; i < cursor.x; i++)
         {
             if (row->chars[i] != ' ')
@@ -152,39 +190,44 @@ int handleSmartCharacter(char c)
 
         if (onlySpaces)
         {
-            int currentIndent = cursor.x;
+            int tabWidth = configTabWidth();
+            if (tabWidth <= 0)
+                tabWidth = 4;
 
-            if (currentIndent >= 4)
+            int currentIndent = cursor.x;
+            if (currentIndent >= tabWidth)
             {
+                for (int i = 0; i < tabWidth; i++)
+                    historyPushDelete(cursor.y, currentIndent - 1 - i, ' ');
+
                 memmove(
-                    &row->chars[currentIndent - 4],
+                    &row->chars[currentIndent - tabWidth],
                     &row->chars[currentIndent],
                     (size_t)(row->size - currentIndent + 1)
                 );
 
-                row->size -= 4;
-                cursor.x -= 4;
+                row->size -= tabWidth;
+                cursor.x -= tabWidth;
+                invalidateRowHighlight(row);
+                buffer.modified = 1;
+                refreshSearchMatches();
             }
         }
     }
 
     /* Skip over existing closing delimiter */
-    if (
-        isClosingDelimiter(c) &&
+    if (isClosingDelimiter(c) &&
         cursor.x < row->size &&
-        row->chars[cursor.x] == c
-    )
+        row->chars[cursor.x] == c)
     {
         cursor.x++;
         return 1;
     }
 
     /* Skip over existing quote */
-    if (
-        (c == '"' || c == '\'') &&
+    if ((c == '"' || c == '\'') &&
         cursor.x < row->size &&
-        row->chars[cursor.x] == c
-    )
+        row->chars[cursor.x] == c)
     {
         cursor.x++;
         return 1;
@@ -194,7 +237,6 @@ int handleSmartCharacter(char c)
     if (isOpeningDelimiter(c))
     {
         char closing = matchingDelimiter(c);
-
         if (closing != '\0')
         {
             insertPair(c, closing);
@@ -210,14 +252,6 @@ void insertChar(char c)
     if (cursor.y < 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return;
 
-    historyPushInsert(
-        cursor.y,
-        cursor.x,
-        c
-    );
-
-    /* Grow the row, shift its suffix right, then place the new byte. */
-
     Row *row = &buffer.rows[cursor.y];
 
     if (cursor.x < 0)
@@ -225,29 +259,28 @@ void insertChar(char c)
     if (cursor.x > row->size)
         cursor.x = row->size;
 
-    char *newChars = realloc(row->chars, (size_t)row->size + 2);
+    if ((size_t)row->size >= (size_t)INT_MAX - 2)
+        return;
 
+    char *newChars = realloc(row->chars, (size_t)row->size + 2);
     if (!newChars)
         return;
 
     row->chars = newChars;
 
+    historyPushInsert(cursor.y, cursor.x, c);
+
     memmove(
         &row->chars[cursor.x + 1],
         &row->chars[cursor.x],
-        row->size - cursor.x + 1
+        (size_t)(row->size - cursor.x + 1)
     );
 
     row->chars[cursor.x] = c;
-
     row->size++;
-
     row->chars[row->size] = '\0';
 
-    /* Invalidate syntax highlight cache. */
-    free(row->hl);
-    row->hl = NULL;
-    row->hlSize = 0;
+    invalidateRowHighlight(row);
 
     cursor.x++;
     buffer.modified = 1;
@@ -256,18 +289,18 @@ void insertChar(char c)
 
 static int handleSmartBackspace(void)
 {
-    if (!historyIsRecording())
+    if (!historyIsRecording() || pasteIsActive())
         return 0;
 
-    if (cursor.y < 0 || cursor.y >= buffer.numRows)
+    if (cursor.y < 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return 0;
 
     Row *row = &buffer.rows[cursor.y];
 
-    if (cursor.x == 0)
+    if (cursor.x <= 0 || cursor.x > row->size)
         return 0;
 
-    /* Only trigger when cursor is inside indentation */
+    /* Only trigger when cursor is inside leading spaces */
     for (int i = 0; i < cursor.x; i++)
     {
         if (row->chars[i] != ' ')
@@ -283,9 +316,7 @@ static int handleSmartBackspace(void)
         int removeCount = tabWidth;
 
         for (int i = 0; i < removeCount; i++)
-        {
             historyPushDelete(cursor.y, cursor.x - 1 - i, ' ');
-        }
 
         memmove(
             &row->chars[cursor.x - removeCount],
@@ -296,13 +327,10 @@ static int handleSmartBackspace(void)
         row->size -= removeCount;
         cursor.x -= removeCount;
 
-        free(row->hl);
-        row->hl = NULL;
-        row->hlSize = 0;
+        invalidateRowHighlight(row);
 
         buffer.modified = 1;
         refreshSearchMatches();
-
         return 1;
     }
 
@@ -311,7 +339,7 @@ static int handleSmartBackspace(void)
 
 void deleteChar(void)
 {
-     if (handleSmartBackspace())
+    if (handleSmartBackspace())
         return;
 
     /* Backspace removes left; at column zero it joins with the prior row. */
@@ -320,36 +348,61 @@ void deleteChar(void)
 
     Row *row = &buffer.rows[cursor.y];
 
+    if (cursor.x < 0)
+        cursor.x = 0;
     if (cursor.x > row->size)
         cursor.x = row->size;
 
     /* Normal backspace inside a line */
     if (cursor.x > 0)
     {
-        historyPushDelete(
-    cursor.y,
-    cursor.x - 1,
-    row->chars[cursor.x - 1]
-    );
+        /* Delete matching auto-pair when backspacing between empty pair. */
+        if (historyIsRecording() && !pasteIsActive() && cursor.x < row->size)
+        {
+            char openCh = row->chars[cursor.x - 1];
+            char closeCh = row->chars[cursor.x];
+            if (isOpeningDelimiter(openCh) && matchingDelimiter(openCh) == closeCh)
+            {
+                historyPushDelete(cursor.y, cursor.x, closeCh);
+                memmove(
+                    &row->chars[cursor.x],
+                    &row->chars[cursor.x + 1],
+                    (size_t)(row->size - cursor.x)
+                );
+                row->size--;
+            }
+        }
+
+        int delStart = cursor.x - 1;
+        if (historyIsRecording())
+        {
+            int steps = 0;
+            while (delStart > 0 && steps < 3 &&
+                   isUtf8ContinuationByte((unsigned char)row->chars[delStart]))
+            {
+                delStart--;
+                steps++;
+            }
+        }
+
+        int delLen = cursor.x - delStart;
+        for (int i = cursor.x - 1; i >= delStart; i--)
+            historyPushDelete(cursor.y, i, row->chars[i]);
+
         memmove(
-            &row->chars[cursor.x - 1],
+            &row->chars[delStart],
             &row->chars[cursor.x],
-            row->size - cursor.x + 1
+            (size_t)(row->size - cursor.x + 1)
         );
 
-        row->size--;
-
+        row->size -= delLen;
         row->chars[row->size] = '\0';
 
-        /* Invalidate syntax highlight cache. */
-        free(row->hl);
-        row->hl = NULL;
-        row->hlSize = 0;
+        invalidateRowHighlight(row);
 
-        cursor.x--;
+        cursor.x = delStart;
         buffer.modified = 1;
         refreshSearchMatches();
-
         return;
     }
 
@@ -361,50 +414,50 @@ void deleteChar(void)
     Row *current = &buffer.rows[cursor.y];
     Row *previous = &buffer.rows[cursor.y - 1];
 
+    if ((size_t)previous->size + (size_t)current->size > (size_t)INT_MAX - 1)
+        return;
+
     int oldSize = previous->size;
 
     char *newChars = realloc(
         previous->chars,
-        (size_t)previous->size + current->size + 1
+        (size_t)previous->size + (size_t)current->size + 1
     );
 
     if (!newChars)
         return;
 
+    historyPushJoin(cursor.y - 1, oldSize);
+
     previous->chars = newChars;
 
-    memcpy(
-        &previous->chars[previous->size],
-        current->chars,
-        current->size
-    );
+    if (current->size > 0)
+    {
+        memcpy(
+            &previous->chars[previous->size],
+            current->chars,
+            (size_t)current->size
+        );
+    }
 
     previous->size += current->size;
-
     previous->chars[previous->size] = '\0';
 
-    /* Invalidate the merged row's highlight cache. */
-    free(previous->hl);
-    previous->hl = NULL;
-    previous->hlSize = 0;
+    invalidateRowHighlight(previous);
 
     free(current->chars);
     free(current->hl);
 
     for (int i = cursor.y; i < buffer.numRows - 1; i++)
-    {
         buffer.rows[i] = buffer.rows[i + 1];
-    }
 
     buffer.numRows--;
 
-    Row *newRows = realloc(buffer.rows, sizeof(Row) * buffer.numRows);
-
+    Row *newRows = realloc(buffer.rows, sizeof(Row) * (size_t)buffer.numRows);
     if (newRows)
         buffer.rows = newRows;
 
     cursor.y--;
-
     cursor.x = oldSize;
     buffer.modified = 1;
     refreshSearchMatches();
@@ -420,25 +473,35 @@ void deleteForward(void)
 
     if (cursor.x < 0)
         cursor.x = 0;
+    if (cursor.x > row->size)
+        cursor.x = row->size;
 
     if (cursor.x < row->size)
     {
-        historyPushDelete(
-    cursor.y,
-    cursor.x,
-    row->chars[cursor.x]
-    );
+        int delEnd = cursor.x + 1;
+        if (historyIsRecording())
+        {
+            int steps = 0;
+            while (delEnd < row->size && steps < 3 &&
+                   isUtf8ContinuationByte((unsigned char)row->chars[delEnd]))
+            {
+                delEnd++;
+                steps++;
+            }
+        }
+
+        int delLen = delEnd - cursor.x;
+        for (int i = delEnd - 1; i >= cursor.x; i--)
+            historyPushDelete(cursor.y, i, row->chars[i]);
+
         memmove(
             &row->chars[cursor.x],
-            &row->chars[cursor.x + 1],
-            (size_t)(row->size - cursor.x)
+            &row->chars[delEnd],
+            (size_t)(row->size - delEnd + 1)
         );
-        row->size--;
+        row->size -= delLen;
 
-        /* Invalidate syntax highlight cache. */
-        free(row->hl);
-        row->hl = NULL;
-        row->hlSize = 0;
+        invalidateRowHighlight(row);
         buffer.modified = 1;
         refreshSearchMatches();
         return;
@@ -447,24 +510,27 @@ void deleteForward(void)
     if (cursor.y < buffer.numRows - 1)
     {
         Row *next = &buffer.rows[cursor.y + 1];
+        if ((size_t)row->size + (size_t)next->size > (size_t)INT_MAX - 1)
+            return;
+
         int oldSize = row->size;
         char *newChars = realloc(
             row->chars,
-            (size_t)row->size + next->size + 1
+            (size_t)row->size + (size_t)next->size + 1
         );
 
         if (!newChars)
             return;
 
+        historyPushJoin(cursor.y, oldSize);
+
         row->chars = newChars;
-        memcpy(&row->chars[row->size], next->chars, (size_t)next->size);
+        if (next->size > 0)
+            memcpy(&row->chars[row->size], next->chars, (size_t)next->size);
         row->size += next->size;
         row->chars[row->size] = '\0';
 
-        /* Invalidate the merged row's highlight cache. */
-        free(row->hl);
-        row->hl = NULL;
-        row->hlSize = 0;
+        invalidateRowHighlight(row);
 
         free(next->chars);
         free(next->hl);
@@ -473,7 +539,7 @@ void deleteForward(void)
             buffer.rows[i] = buffer.rows[i + 1];
 
         buffer.numRows--;
-        Row *newRows = realloc(buffer.rows, sizeof(Row) * buffer.numRows);
+        Row *newRows = realloc(buffer.rows, sizeof(Row) * (size_t)buffer.numRows);
         if (newRows)
             buffer.rows = newRows;
         cursor.x = oldSize;
@@ -488,11 +554,6 @@ void insertNewLine(void)
     if (cursor.y < 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return;
 
-    historyPushNewLine(
-        cursor.y,
-        cursor.x
-    );
-
     Row *current = &buffer.rows[cursor.y];
 
     if (cursor.x < 0)
@@ -500,36 +561,22 @@ void insertNewLine(void)
     if (cursor.x > current->size)
         cursor.x = current->size;
 
-   int leftSize = cursor.x;
-int rightSize = current->size - cursor.x;
+    int leftSize = cursor.x;
+    int rightSize = current->size - cursor.x;
 
     char *rightPart = malloc((size_t)rightSize + 1);
-
     if (!rightPart)
         return;
 
-    memcpy(
-        rightPart,
-        &current->chars[cursor.x],
-        rightSize
-    );
-
+    if (rightSize > 0)
+        memcpy(rightPart, &current->chars[cursor.x], (size_t)rightSize);
     rightPart[rightSize] = '\0';
 
-    current->size = leftSize;
-
-    current->chars[leftSize] = '\0';
-
-    /* Invalidate the truncated row's highlight cache. */
-    free(current->hl);
-    current->hl = NULL;
-    current->hlSize = 0;
-
+    /* Grow buffer.rows BEFORE mutating current so OOM leaves buffer intact. */
     Row *newRows = realloc(
         buffer.rows,
-        sizeof(Row) * (buffer.numRows + 1)
+        sizeof(Row) * (size_t)(buffer.numRows + 1)
     );
-
     if (!newRows)
     {
         free(rightPart);
@@ -537,11 +584,16 @@ int rightSize = current->size - cursor.x;
     }
 
     buffer.rows = newRows;
+    current = &buffer.rows[cursor.y];
+
+    historyPushNewLine(cursor.y, cursor.x);
+
+    current->size = leftSize;
+    current->chars[leftSize] = '\0';
+    invalidateRowHighlight(current);
 
     for (int i = buffer.numRows; i > cursor.y + 1; i--)
-    {
         buffer.rows[i] = buffer.rows[i - 1];
-    }
 
     buffer.rows[cursor.y + 1].size = rightSize;
     buffer.rows[cursor.y + 1].chars = rightPart;
@@ -550,147 +602,155 @@ int rightSize = current->size - cursor.x;
     buffer.rows[cursor.y + 1].hlOpenState = 0;
 
     buffer.numRows++;
-
     cursor.y++;
 
-    /* Auto indentation */
-    int indent = getIndentation(buffer.rows[cursor.y - 1].chars);
+    /* During paste or Undo/Redo replay, do not synthesize extra auto-indent. */
+    if (pasteIsActive() || !historyIsRecording())
+    {
+        cursor.x = 0;
+        buffer.modified = 1;
+        refreshSearchMatches();
+        return;
+    }
 
-    /* Smart indentation based on language trigger */
+    /* Auto indentation preserving existing leading spaces/tabs */
+    Row *prevRow = &buffer.rows[cursor.y - 1];
+    int baseIndent = getIndentation(prevRow->chars);
+    if (baseIndent > leftSize)
+        baseIndent = leftSize;
+
+    int extraSpaces = 0;
     char trig = clawIndentTriggerHook ? clawIndentTriggerHook() : 0;
     const char *cmtPrefix = clawCommentPrefixHook ? clawCommentPrefixHook() : NULL;
-    char lastNonSpace = getLastNonWhitespaceChar(buffer.rows[cursor.y - 1].chars, leftSize, cmtPrefix);
+    char lastNonSpace = getLastNonWhitespaceChar(prevRow->chars, leftSize, cmtPrefix);
 
     if (trig == ':')
     {
-        /* Python / YAML: indent after colon or opening bracket */
         if (lastNonSpace == ':' || lastNonSpace == '{' || lastNonSpace == '(' || lastNonSpace == '[')
         {
             int tw = configTabWidth();
-            indent += (tw > 0) ? tw : 4;
+            extraSpaces = (tw > 0) ? tw : 4;
         }
     }
     else if (trig == '{')
     {
-        /* C / JS / Rust / Go / Java: indent after opening brace or bracket */
         if (lastNonSpace == '{' || lastNonSpace == '(' || lastNonSpace == '[')
         {
             int tw = configTabWidth();
-            indent += (tw > 0) ? tw : 4;
+            extraSpaces = (tw > 0) ? tw : 4;
         }
     }
 
-if (indent > 0)
-{
-    Row *row = &buffer.rows[cursor.y];
-
-    char *newChars =
-        realloc(
-            row->chars,
-            (size_t)row->size + indent + 1
-        );
-
-    if (newChars)
+    int totalIndent = baseIndent + extraSpaces;
+    if (totalIndent > 0)
     {
-        row->chars = newChars;
+        Row *row = &buffer.rows[cursor.y];
+        char *newChars = realloc(row->chars, (size_t)row->size + (size_t)totalIndent + 1);
+        if (newChars)
+        {
+            row->chars = newChars;
+            memmove(&row->chars[totalIndent], row->chars, (size_t)row->size + 1);
 
-        memmove(
-            &row->chars[indent],
-            row->chars,
-            (size_t)row->size + 1
-        );
+            if (baseIndent > 0)
+                memcpy(row->chars, prevRow->chars, (size_t)baseIndent);
+            if (extraSpaces > 0)
+                memset(row->chars + baseIndent, ' ', (size_t)extraSpaces);
 
-        memset(
-            row->chars,
-            ' ',
-            (size_t)indent
-        );
+            row->size += totalIndent;
 
-        row->size += indent;
+            for (int i = 0; i < totalIndent; i++)
+                historyPushInsert(cursor.y, i, row->chars[i]);
+
+            cursor.x = totalIndent;
+        }
+        else
+        {
+            cursor.x = 0;
+        }
     }
-}
+    else
+    {
+        cursor.x = 0;
+    }
 
-cursor.x = indent;
-buffer.modified = 1;
+    buffer.modified = 1;
+    refreshSearchMatches();
 }
 
 void duplicateLine(void)
 {
-    if (cursor.y < 0 || cursor.y >= buffer.numRows)
+    if (cursor.y < 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return;
 
     int lineIndex = cursor.y;
-
     Row source = buffer.rows[lineIndex];
 
-    Row *newRows =
-        realloc(
-            buffer.rows,
-            sizeof(Row) * (buffer.numRows + 1)
-        );
-
-    if (!newRows)
+    /* Allocate copy BEFORE realloc/shifting buffer.rows so OOM cannot corrupt buffer. */
+    char *copyChars = malloc((size_t)source.size + 1);
+    if (!copyChars)
         return;
+
+    memcpy(copyChars, source.chars, (size_t)source.size + 1);
+
+    Row *newRows = realloc(
+        buffer.rows,
+        sizeof(Row) * (size_t)(buffer.numRows + 1)
+    );
+    if (!newRows)
+    {
+        free(copyChars);
+        return;
+    }
 
     buffer.rows = newRows;
 
     for (int i = buffer.numRows; i > lineIndex + 1; i--)
-    {
-        buffer.rows[i] =
-            buffer.rows[i - 1];
-    }
+        buffer.rows[i] = buffer.rows[i - 1];
 
-    Row *copy =
-        &buffer.rows[lineIndex + 1];
-
+    Row *copy = &buffer.rows[lineIndex + 1];
     copy->size = source.size;
-
-    copy->chars =
-        malloc((size_t)source.size + 1);
-
-    if (!copy->chars)
-        return;
-
-    memcpy(
-        copy->chars,
-        source.chars,
-        (size_t)source.size + 1
-    );
-
+    copy->chars = copyChars;
     copy->hl = NULL;
     copy->hlSize = 0;
     copy->hlOpenState = 0;
 
     buffer.numRows++;
 
+    historyPushNewLine(lineIndex, source.size);
+    for (int i = 0; i < copy->size; i++)
+        historyPushInsert(lineIndex + 1, i, copy->chars[i]);
+
     cursor.y++;
+    if (cursor.x > copy->size)
+        cursor.x = copy->size;
 
     buffer.modified = 1;
     refreshSearchMatches();
 }
+
 void moveLineUp(void)
 {
     if (cursor.y <= 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return;
 
-    Row temp =
-        buffer.rows[cursor.y - 1];
+    int yTop = cursor.y - 1;
+    int yBot = cursor.y;
 
-    buffer.rows[cursor.y - 1] =
-        buffer.rows[cursor.y];
+    Row oldTop = buffer.rows[yTop];
+    Row oldBot = buffer.rows[yBot];
 
-    buffer.rows[cursor.y] =
-        temp;
+    recordRowReplaceUndo(yTop, oldTop.chars, oldTop.size, oldBot.chars, oldBot.size);
+    recordRowReplaceUndo(yBot, oldBot.chars, oldBot.size, oldTop.chars, oldTop.size);
 
-    free(buffer.rows[cursor.y - 1].hl);
-    buffer.rows[cursor.y - 1].hl = NULL;
-    buffer.rows[cursor.y - 1].hlSize = 0;
+    buffer.rows[yTop] = oldBot;
+    buffer.rows[yBot] = oldTop;
 
-    free(buffer.rows[cursor.y].hl);
-    buffer.rows[cursor.y].hl = NULL;
-    buffer.rows[cursor.y].hlSize = 0;
+    invalidateRowHighlight(&buffer.rows[yTop]);
+    invalidateRowHighlight(&buffer.rows[yBot]);
 
     cursor.y--;
+    if (cursor.x > buffer.rows[cursor.y].size)
+        cursor.x = buffer.rows[cursor.y].size;
 
     buffer.modified = 1;
     refreshSearchMatches();
@@ -698,38 +758,35 @@ void moveLineUp(void)
 
 void moveLineDown(void)
 {
-    if (
-        cursor.y < 0 ||
-        cursor.y >= buffer.numRows - 1 ||
-        !buffer.rows
-    )
+    if (cursor.y < 0 || cursor.y >= buffer.numRows - 1 || !buffer.rows)
         return;
 
-    Row temp =
-        buffer.rows[cursor.y + 1];
+    int yTop = cursor.y;
+    int yBot = cursor.y + 1;
 
-    buffer.rows[cursor.y + 1] =
-        buffer.rows[cursor.y];
+    Row oldTop = buffer.rows[yTop];
+    Row oldBot = buffer.rows[yBot];
 
-    buffer.rows[cursor.y] =
-        temp;
+    recordRowReplaceUndo(yTop, oldTop.chars, oldTop.size, oldBot.chars, oldBot.size);
+    recordRowReplaceUndo(yBot, oldBot.chars, oldBot.size, oldTop.chars, oldTop.size);
 
-    free(buffer.rows[cursor.y + 1].hl);
-    buffer.rows[cursor.y + 1].hl = NULL;
-    buffer.rows[cursor.y + 1].hlSize = 0;
+    buffer.rows[yTop] = oldBot;
+    buffer.rows[yBot] = oldTop;
 
-    free(buffer.rows[cursor.y].hl);
-    buffer.rows[cursor.y].hl = NULL;
-    buffer.rows[cursor.y].hlSize = 0;
+    invalidateRowHighlight(&buffer.rows[yTop]);
+    invalidateRowHighlight(&buffer.rows[yBot]);
 
     cursor.y++;
+    if (cursor.x > buffer.rows[cursor.y].size)
+        cursor.x = buffer.rows[cursor.y].size;
 
     buffer.modified = 1;
     refreshSearchMatches();
 }
+
 void toggleCommentLine(void)
 {
-    if (cursor.y < 0 || cursor.y >= buffer.numRows)
+    if (cursor.y < 0 || cursor.y >= buffer.numRows || !buffer.rows)
         return;
 
     Row *row = &buffer.rows[cursor.y];
@@ -743,7 +800,6 @@ void toggleCommentLine(void)
     if (!pfx || !*pfx)
         pfx = "//";
 
-    /* Extract base token without trailing spaces, e.g. "//" from "// " or "#" from "# " */
     char token[16];
     size_t tokenLen = 0;
     while (pfx[tokenLen] && !isspace((unsigned char)pfx[tokenLen]) && tokenLen < sizeof(token) - 1)
@@ -762,9 +818,7 @@ void toggleCommentLine(void)
         while (*sp && isspace((unsigned char)*sp))
             sp++;
         while (*sp && !isspace((unsigned char)*sp) && sfxTokenLen < sizeof(sfxToken) - 1)
-        {
             sfxToken[sfxTokenLen++] = *sp++;
-        }
         sfxToken[sfxTokenLen] = '\0';
 
         if (indent + (int)tokenLen <= row->size &&
@@ -774,6 +828,9 @@ void toggleCommentLine(void)
             int removeStart = (int)tokenLen;
             if (indent + removeStart < row->size && row->chars[indent + removeStart] == ' ')
                 removeStart++;
+
+            for (int i = removeStart - 1; i >= 0; i--)
+                historyPushDelete(cursor.y, indent + i, row->chars[indent + i]);
 
             memmove(&row->chars[indent], &row->chars[indent + removeStart],
                     (size_t)(row->size - indent - removeStart + 1));
@@ -789,6 +846,8 @@ void toggleCommentLine(void)
                 int endStart = trailing - (int)sfxTokenLen;
                 if (endStart > indent && row->chars[endStart - 1] == ' ')
                     endStart--;
+                for (int i = row->size - 1; i >= endStart; i--)
+                    historyPushDelete(cursor.y, i, row->chars[i]);
                 row->chars[endStart] = '\0';
                 row->size = endStart;
             }
@@ -811,9 +870,14 @@ void toggleCommentLine(void)
             memmove(&row->chars[indent + addPreLen], &row->chars[indent],
                     (size_t)(row->size - indent + 1));
             memcpy(&row->chars[indent], addPrefix, addPreLen);
+            for (size_t i = 0; i < addPreLen; i++)
+                historyPushInsert(cursor.y, indent + (int)i, addPrefix[i]);
             row->size += (int)addPreLen;
 
+            int sufStart = row->size;
             memcpy(&row->chars[row->size], addSuffix, addSufLen);
+            for (size_t i = 0; i < addSufLen; i++)
+                historyPushInsert(cursor.y, sufStart + (int)i, addSuffix[i]);
             row->size += (int)addSufLen;
             row->chars[row->size] = '\0';
         }
@@ -828,6 +892,9 @@ void toggleCommentLine(void)
             int removeCount = (int)tokenLen;
             if (indent + removeCount < row->size && row->chars[indent + removeCount] == ' ')
                 removeCount++;
+
+            for (int i = removeCount - 1; i >= 0; i--)
+                historyPushDelete(cursor.y, indent + i, row->chars[indent + i]);
 
             memmove(&row->chars[indent], &row->chars[indent + removeCount],
                     (size_t)(row->size - indent - removeCount + 1));
@@ -849,75 +916,60 @@ void toggleCommentLine(void)
             memmove(&row->chars[indent + addLen], &row->chars[indent],
                     (size_t)(row->size - indent + 1));
             memcpy(&row->chars[indent], addPrefix, addLen);
+            for (size_t i = 0; i < addLen; i++)
+                historyPushInsert(cursor.y, indent + (int)i, addPrefix[i]);
             row->size += (int)addLen;
         }
     }
 
-    free(row->hl);
-    row->hl = NULL;
-    row->hlSize = 0;
+    if (cursor.x < 0)
+        cursor.x = 0;
+    if (cursor.x > row->size)
+        cursor.x = row->size;
+
+    invalidateRowHighlight(row);
     row->hlOpenState = 0;
 
     buffer.modified = 1;
     refreshSearchMatches();
 }
+
 void joinLineWithNext(void)
 {
     if (cursor.y < 0 || cursor.y >= buffer.numRows - 1 || !buffer.rows)
         return;
 
-    Row *current =
-        &buffer.rows[cursor.y];
+    Row *current = &buffer.rows[cursor.y];
+    Row *next = &buffer.rows[cursor.y + 1];
 
-    Row *next =
-        &buffer.rows[cursor.y + 1];
+    if ((size_t)current->size + (size_t)next->size > (size_t)INT_MAX - 1)
+        return;
 
-    int newSize =
-        current->size +
-        next->size;
-
-    char *newChars =
-        realloc(
-            current->chars,
-            newSize + 1
-        );
-
+    int newSize = current->size + next->size;
+    char *newChars = realloc(current->chars, (size_t)newSize + 1);
     if (!newChars)
         return;
 
+    historyPushJoin(cursor.y, current->size);
+
     current->chars = newChars;
-
-    memcpy(
-        current->chars +
-        current->size,
-        next->chars,
-        next->size
-    );
-
+    if (next->size > 0)
+        memcpy(current->chars + current->size, next->chars, (size_t)next->size);
     current->size = newSize;
-
     current->chars[newSize] = '\0';
 
     free(next->chars);
     free(next->hl);
 
-    free(current->hl);
-    current->hl = NULL;
-    current->hlSize = 0;
+    invalidateRowHighlight(current);
 
     memmove(
         &buffer.rows[cursor.y + 1],
         &buffer.rows[cursor.y + 2],
-        sizeof(Row) *
-        (
-            buffer.numRows -
-            cursor.y -
-            2
-        )
+        sizeof(Row) * (size_t)(buffer.numRows - cursor.y - 2)
     );
 
     buffer.numRows--;
-
     buffer.modified = 1;
     refreshSearchMatches();
 }

@@ -5,4 +5,7 @@
 void enableRawMode(void);
 void disableRawMode(void);
 
+/* Returns 1 if a terminal resize (SIGWINCH) occurred since the last check, 0 otherwise. */
+int rawModeResizePending(void);
+
 #endif

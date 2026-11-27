@@ -598,7 +598,12 @@ const SyntaxDef *highlightDetectLanguageFromContent(const char *firstLine)
             return highlightFindLanguageByName("Python");
         if (strstr(firstLine, "node"))
             return highlightFindLanguageByName("JavaScript");
-        if (strstr(firstLine, "bash") || strstr(firstLine, "sh") || strstr(firstLine, "zsh"))
+        if (strstr(firstLine, "bash") || strstr(firstLine, "zsh"))
+            return highlightFindLanguageByName("Shell");
+        const char *sh = strstr(firstLine, "/sh");
+        if (!sh)
+            sh = strstr(firstLine, " sh");
+        if (sh && (sh[3] == '\0' || isspace((unsigned char)sh[3])))
             return highlightFindLanguageByName("Shell");
         if (strstr(firstLine, "perl"))
             return highlightFindLanguageByName("Shell");
@@ -728,6 +733,10 @@ static int canStartJsRegex(const char *chars, int pos)
         return 1;
 
     char prev = chars[k];
+    if (prev == '+' && k > 0 && chars[k - 1] == '+')
+        return 0;
+    if (prev == '-' && k > 0 && chars[k - 1] == '-')
+        return 0;
     if (strchr("=+-*%/&|^!~<>?:([{},;", prev))
         return 1;
 
@@ -867,12 +876,24 @@ static void highlightRowProcess(Row *row, const SyntaxDef *syntax, int inState)
         while (j < size && isspace((unsigned char)chars[j]))
             j++;
 
-        /* Code block open */
+        /* Code block open (only if not closed inline on the same line) */
         if (j + 3 <= size && memcmp(&chars[j], "```", 3) == 0)
         {
-            memset(row->hl, HL_PREPROCESSOR, size);
-            row->hlOpenState = HL_STATE_MD_CODEBLOCK;
-            return;
+            int inlineClosed = 0;
+            for (int k = j + 3; k + 3 <= size; k++)
+            {
+                if (memcmp(&chars[k], "```", 3) == 0)
+                {
+                    inlineClosed = 1;
+                    break;
+                }
+            }
+            if (!inlineClosed)
+            {
+                memset(row->hl, HL_PREPROCESSOR, size);
+                row->hlOpenState = HL_STATE_MD_CODEBLOCK;
+                return;
+            }
         }
 
         /* Header line */
@@ -893,7 +914,56 @@ static void highlightRowProcess(Row *row, const SyntaxDef *syntax, int inState)
         if (j < size && chars[j] == syntax->preprocessorChar)
         {
             memset(row->hl, HL_PREPROCESSOR, size);
-            row->hlOpenState = HL_STATE_NONE;
+            int p = j + 1;
+            while (p < size)
+            {
+                if (chars[p] == '"' || chars[p] == '\'')
+                {
+                    char q = chars[p++];
+                    while (p < size)
+                    {
+                        if (chars[p] == '\\' && p + 1 < size)
+                        {
+                            p += 2;
+                            continue;
+                        }
+                        if (chars[p] == q)
+                        {
+                            p++;
+                            break;
+                        }
+                        p++;
+                    }
+                    continue;
+                }
+                if (scsLen > 0 && p + scsLen <= size && memcmp(&chars[p], scs, scsLen) == 0)
+                {
+                    memset(&row->hl[p], HL_COMMENT, size - p);
+                    row->hlOpenState = HL_STATE_NONE;
+                    return;
+                }
+                if (mcsLen > 0 && p + mcsLen <= size && memcmp(&chars[p], mcs, mcsLen) == 0)
+                {
+                    memset(&row->hl[p], HL_MULTI_COMMENT, mcsLen);
+                    p += mcsLen;
+                    inState = HL_STATE_BLOCK_COMMENT;
+                    while (p < size)
+                    {
+                        row->hl[p] = HL_MULTI_COMMENT;
+                        if (mceLen > 0 && p + mceLen <= size && memcmp(&chars[p], mce, mceLen) == 0)
+                        {
+                            memset(&row->hl[p], HL_MULTI_COMMENT, mceLen);
+                            p += mceLen;
+                            inState = HL_STATE_NONE;
+                            break;
+                        }
+                        p++;
+                    }
+                    continue;
+                }
+                p++;
+            }
+            row->hlOpenState = inState;
             return;
         }
     }
@@ -973,8 +1043,9 @@ static void highlightRowProcess(Row *row, const SyntaxDef *syntax, int inState)
             continue;
         }
 
-        /* Single-line comments */
-        if (scsLen > 0 && i + scsLen <= size && memcmp(&chars[i], scs, scsLen) == 0)
+        /* Single-line comments (in YAML, '#' only starts a comment at BOL or after whitespace) */
+        if (scsLen > 0 && i + scsLen <= size && memcmp(&chars[i], scs, scsLen) == 0 &&
+            (!(syntax->flags & LANG_FLAG_YAML) || i == 0 || isspace((unsigned char)chars[i - 1])))
         {
             memset(&row->hl[i], HL_COMMENT, size - i);
             row->hlOpenState = inState;
@@ -1051,6 +1122,27 @@ static void highlightRowProcess(Row *row, const SyntaxDef *syntax, int inState)
             while (i < size)
             {
                 row->hl[i] = HL_PREPROCESSOR;
+                if (chars[i] == '"')
+                {
+                    i++;
+                    while (i < size)
+                    {
+                        row->hl[i] = HL_PREPROCESSOR;
+                        if (chars[i] == '\\' && i + 1 < size)
+                        {
+                            row->hl[i + 1] = HL_PREPROCESSOR;
+                            i += 2;
+                            continue;
+                        }
+                        if (chars[i] == '"')
+                        {
+                            i++;
+                            break;
+                        }
+                        i++;
+                    }
+                    continue;
+                }
                 if (chars[i] == '[')
                     depth++;
                 else if (chars[i] == ']')
@@ -1073,11 +1165,7 @@ static void highlightRowProcess(Row *row, const SyntaxDef *syntax, int inState)
         {
             if (i + 1 < size && (isalpha((unsigned char)chars[i + 1]) || chars[i + 1] == '_'))
             {
-                int isCharLit = 0;
-                if (i + 2 < size && chars[i + 2] == '\'')
-                    isCharLit = 1;
-                else if (chars[i + 1] == '\\' && i + 3 < size && chars[i + 3] == '\'')
-                    isCharLit = 1;
+                int isCharLit = (i + 2 < size && chars[i + 2] == '\'');
 
                 if (!isCharLit)
                 {
@@ -1126,10 +1214,12 @@ static void highlightRowProcess(Row *row, const SyntaxDef *syntax, int inState)
             if ((isdigit((unsigned char)chars[i]) && prevSep) ||
                 (chars[i] == '.' && i + 1 < size && isdigit((unsigned char)chars[i + 1]) && prevSep))
             {
+                int isHex = (i + 1 < size && chars[i] == '0' &&
+                             (chars[i + 1] == 'x' || chars[i + 1] == 'X'));
                 while (i < size &&
                        (isalnum((unsigned char)chars[i]) || chars[i] == '.' || chars[i] == '_'))
                 {
-                    if ((chars[i] == 'e' || chars[i] == 'E') &&
+                    if (!isHex && (chars[i] == 'e' || chars[i] == 'E') &&
                         i + 1 < size && (chars[i + 1] == '+' || chars[i + 1] == '-'))
                     {
                         row->hl[i] = HL_NUMBER;
@@ -1319,7 +1409,10 @@ static void highlightRowProcess(Row *row, const SyntaxDef *syntax, int inState)
             continue;
         }
 
-        prevSep = isSeparator((unsigned char)chars[i]);
+        if ((syntax->flags & LANG_FLAG_YAML) && chars[i] == '-')
+            prevSep = 0;
+        else
+            prevSep = isSeparator((unsigned char)chars[i]);
         i++;
     }
 
@@ -1332,6 +1425,9 @@ void highlightRow(Row *row, int rowIndex)
 
     if (!row)
         return;
+
+    int hadHl = (row->hl != NULL);
+    int prevEndState = row->hlOpenState;
 
     /* Ensure hl array is allocated for the row */
     int allocSize = row->size > 0 ? row->size + 1 : 1;
@@ -1362,6 +1458,7 @@ void highlightRow(Row *row, int rowIndex)
             if (fb->doc.rows && rowIndex >= 0 && rowIndex < fb->doc.numRows && row == &fb->doc.rows[rowIndex])
             {
                 doc = &fb->doc;
+                syn = NULL;
                 if (fb->filename[0] != '\0')
                     syn = highlightFindLanguageByFilename(fb->filename);
                 if (!syn && fb->doc.numRows > 0 && fb->doc.rows && fb->doc.rows[0].chars)
@@ -1379,7 +1476,7 @@ void highlightRow(Row *row, int rowIndex)
 
     /* Determine starting continuation state iteratively without deep recursion */
     int inState = HL_STATE_NONE;
-    if (doc && rowIndex > 0 && rowIndex <= doc->numRows && doc->rows)
+    if (doc && rowIndex > 0 && rowIndex < doc->numRows && doc->rows)
     {
         int startRow = rowIndex - 1;
         while (startRow > 0 && !doc->rows[startRow].hl)
@@ -1401,10 +1498,36 @@ void highlightRow(Row *row, int rowIndex)
             inState = doc->rows[r].hlOpenState;
         }
     }
-    else if (!doc && rowIndex > 0 && buffer.rows && rowIndex <= buffer.numRows)
+    else if (!doc && rowIndex > 0 && buffer.rows && rowIndex < buffer.numRows)
     {
         inState = buffer.rows[rowIndex - 1].hlOpenState;
     }
 
     highlightRowProcess(row, syn, inState);
+
+    /* Propagate multiline state changes to downstream rows */
+    if (doc && ((hadHl && row->hlOpenState != prevEndState) ||
+                (!hadHl && rowIndex + 1 < doc->numRows && doc->rows[rowIndex + 1].hl != NULL)))
+    {
+        int curState = row->hlOpenState;
+        for (int r = rowIndex + 1; r < doc->numRows; r++)
+        {
+            Row *nextRow = &doc->rows[r];
+            int nextAlloc = nextRow->size > 0 ? nextRow->size + 1 : 1;
+            if (nextRow->hlSize < nextAlloc || !nextRow->hl)
+            {
+                unsigned char *newHl = realloc(nextRow->hl, nextAlloc);
+                if (!newHl)
+                    break;
+                nextRow->hl = newHl;
+                nextRow->hlSize = nextAlloc;
+            }
+            memset(nextRow->hl, HL_NORMAL, nextAlloc);
+            int oldNextState = nextRow->hlOpenState;
+            highlightRowProcess(nextRow, syn, curState);
+            curState = nextRow->hlOpenState;
+            if (curState == oldNextState)
+                break;
+        }
+    }
 }

@@ -47,7 +47,7 @@ claw/
 │   ├── recent.h               # MRU recent files and workspace tracking
 │   ├── remote.h               # Remote VFS parser, SSH/cURL fetch & save
 │   ├── render.h               # ANSI terminal rendering & layout composer
-│   ├── search.h               # Whole-word search, replace & replace-all
+│   ├── search.h               # Substring & symbol search, replace & replace-all
 │   ├── session.h              # Workspace session auto-save & recovery
 │   ├── split.h                # Split-screen panes (horizontal & vertical)
 │   ├── statusbar.h            # Status bar formatting and layout
@@ -76,13 +76,18 @@ claw/
 │   ├── remote/                # Remote protocol & VFS
 │   ├── render/                # ANSI terminal screen rendering
 │   ├── search/                # Search & replace engine
+│   ├── swarm/                 # Swarm intelligence & multi-agent protocol
+│   ├── teamwork/              # Real-time collaboration & multi-cursor engine
+│   ├── plan/                  # Project planning & goal management
+│   ├── boost/                 # Turbo boost & differential ANSI compositor
+│   ├── os/                    # ClawOS platform convergence & diagnostics
 │   ├── templates/             # Project template generator
 │   ├── terminal/              # Integrated terminal panel
 │   ├── theme/                 # Themes, Palette Maker & Manager
 │   ├── ui/                    # Status bar
 │   ├── utils/                 # String utilities
 │   └── workspace/             # Workspace, Session, Explorer, Switcher, Symbols
-├── tests/                     # 14+ automated unit & integration test suites
+├── tests/                     # 20 automated unit & integration test suites
 │   ├── buffer_test.c          # Buffer row insertion, deletion, newline tests
 │   ├── file_test.c            # File loading, saving, CRLF preserving tests
 │   ├── input_test.c           # Key sequence parsing & modifier tests
@@ -97,6 +102,11 @@ claw/
 │   ├── phase11_test.c         # LSP completion, hover, definition, diagnostics
 │   ├── phase12_test.c         # DAP debugging, remote VFS, project templates
 │   ├── phase13_test.c         # Package manager, SHA256, HMAC, marketplace
+│   ├── phase14_test.c         # Swarm intelligence, task dispatch, consensus voting
+│   ├── phase15_test.c         # Teamwork presence, multi-cursor, chat broadcast
+│   ├── phase16_test.c         # Project planning, goal lifecycle, status bar metrics
+│   ├── phase17_test.c         # Turbo boost, dirty-row bitmask, ANSI compression
+│   ├── phase18_test.c         # ClawOS system diagnostics, self-hosting verification
 │   └── bugfixes_test.c        # Regression tests for all resolved bugs
 ├── Makefile                   # High-level build system with ASan and test targets
 ├── BUGS_AND_MALFUNCTIONS.md   # Complete catalog of all fixed bugs across phases
@@ -109,23 +119,25 @@ claw/
 ## 3. Subsystem Breakdown & Architecture
 
 ### 3.1 Terminal Input & Raw Mode (`src/input/`)
-- **Raw Mode**: Disables `ECHO`, `ICANON`, `ISIG`, and `IEXTEN` via `termios`. Sets `VMIN = 0`, `VTIME = 1` for 100ms non-blocking polling.
-- **Escape Sequence Decoder**: Parses ANSI/VT escape sequences into normalized `KeyEvent` structs containing:
-  - `key`: Normalized key code (`ARROW_UP`, `ARROW_DOWN`, `HOME_KEY`, `END_KEY`, `PAGE_UP`, `PAGE_DOWN`, `DELETE_KEY`, `BACKTAB`, `KEY_F1`-`KEY_F12`, ASCII).
+- **Raw Mode**: Disables `ECHO`, `ICANON`, `ISIG`, and `IEXTEN` via `termios`, enables bracketed paste (`\033[?2004h`) and `modifyOtherKeys` (`\033[>4;2m`), and guards `enableRawMode()` against re-entrancy. Installs `SIGWINCH` (`rawModeResizePending()`) and fatal signal handlers (`SIGTERM`, `SIGHUP`, `SIGINT`, `SIGSEGV`, `SIGABRT`) to cleanly restore terminal state on exit or crash.
+- **Escape Sequence Decoder**: Uses `select()` timeouts (`readByteWithTimeout()`) to distinguish standalone `Esc` from `Alt+` and CSI/SS3 sequences without blocking, verifies exact CSI terminators (`%n`), decodes `;2`–`;8` modifier bitmasks, and returns `{-1, 0}` on EOF into normalized `KeyEvent` structs containing:
+  - `key`: Normalized key code (`ARROW_UP`, `ARROW_DOWN`, `HOME_KEY`, `END_KEY`, `PAGE_UP`, `PAGE_DOWN`, `DELETE_KEY`, `INSERT_KEY`, `BACKTAB`, `KEY_F1`-`KEY_F12`, ASCII).
   - `modifiers`: Bitfield flag (`MOD_CTRL = 1`, `MOD_ALT = 2`, `MOD_SHIFT = 4`).
 
 ### 3.2 Text Buffer & Row Engine (`src/buffer/`)
 - **Row Representation (`Row`)**: Dynamic character array (`chars`), size in bytes (`size`), syntax highlight token array (`hl`), and highlight cache length (`hlSize`).
 - **Buffer (`Buffer`)**: Collection of rows (`rows`), total row count (`numRows`), modified flag (`modified`), and trailing newline indicator (`endsWithNewline`).
-- **Cursor (`Cursor`)**: Zero-indexed `(x, y)` coordinate tracking document column and row. Clamped to `[0, row->size]` and `[0, numRows - 1]`.
+- **Cursor (`Cursor`)**: Zero-indexed `(x, y)` coordinate plus sticky `desiredX` visual column. Clamped to `[0, row->size]` and `[0, numRows - 1]`. Supports `moveCursorPageUp`/`Down`, `moveCursorToFileStart`/`End`, and an internal clipboard (`clipboardCopy`, `clipboardCut`, `clipboardPaste`).
 
 ### 3.3 Transactional Undo/Redo Engine (`src/history/`)
-- **History Record**: Records delta operations (`HIST_INSERT`, `HIST_DELETE`, `HIST_REPLACE`) with row, column, character string, and cursor position.
-- **Smart Grouping**: Consecutive character typing in the same word is grouped into single atomic undo steps. Smart backspace indentation deletion is recorded cleanly without stack corruption.
+- **Per-Buffer History**: Isolated undo/redo stacks per open buffer (`historyInitAll()`, `historySelectBuffer()`, `historyRemoveBuffer()`), with FIFO eviction when reaching `HISTORY_MAX = 1000`.
+- **History Record**: Records delta operations (`ACTION_INSERT`, `ACTION_DELETE`, `ACTION_NEWLINE`, `ACTION_JOIN`) with row, column, character, and cursor position.
+- **Smart Grouping**: Consecutive character typing, auto-indentation, line merges/joins, and `selectionDelete()` edits are recorded cleanly without stack corruption.
 
 ### 3.4 Viewport & ANSI Rendering Engine (`src/viewport/`, `src/render/`)
-- **Viewport**: Tracks terminal window dimensions (`screenRows`, `screenCols`), scrolling offsets (`rowOffset`, `colOffset`), and gutter column width (`gutterWidth`).
-- **Incremental Refresh**: Draws only dirty lines using `\033[K` (erase to end of line). Forces a complete screen re-clear (`\033[2J\033[H`) only upon resize or modal entry/exit (`renderForceClear()`).
+- **Viewport**: Tracks terminal window dimensions (`screenRows`, `screenCols`), scrolling offsets (`rowOffset`, `colOffset`), and gutter column width (`gutterWidth`). Uses `viewportVisualCol()` for consistent `configTabWidth()` tab expansion and UTF-8 display alignment, and `layoutIsStatusBarVisible()` for layout-aware sizing.
+- **Incremental Refresh**: Draws only dirty lines using `\033[K` (erase to end of line). Forces a complete screen re-clear (`\033[2J\033[H`) only upon resize (`rawModeResizePending()`) or modal entry/exit (`renderForceClear()`).
+- **Search Limits**: `SEARCH_MAX_MATCHES` is `4096` (`include/search.h`).
 - **Gutter Indicators**: Supports multi-priority gutter flags: DAP execution pointer (`>`), DAP breakpoint (`B`), LSP error (`E`), LSP warning (`W`), Bookmark (`*`), Git added (`+`), Git modified (`~`), Git deleted (`_`), or line numbers.
 
 ### 3.5 Multi-Buffer Manager (`src/buffer/buffer_manager.c`)
@@ -175,6 +187,33 @@ claw/
 - **Digital Signatures**: Cryptographically verified using SHA-256 digests and HMAC-SHA256 signatures.
 - **Marketplace Modal (`Ctrl+Shift+M`)**: Interactive extension catalogue with search, category filtering (themes, languages, tools, linters), install, upgrade, and uninstall lifecycles.
 
+### 3.12 Swarm Intelligence & Multi-Agent Protocol (`src/swarm/`)
+- **Agent Registry**: Specialized autonomous agents (Reviewer, Refactor, Security, Tester, Architect) with dynamic task assignment.
+- **Proposal Generation**: Autonomous diff proposals with confidence scoring (0–100%).
+- **Consensus Voting**: Multi-agent consensus voting engine with approval thresholds.
+- **Swarm Dashboard Modal (`Alt+Shift+W`)**: Interactive tabbed view for task dispatching, agent telemetry, and proposal review.
+
+### 3.13 Real-Time Teamwork & Collaboration (`src/teamwork/`)
+- **Collaborative Presence**: Tracks remote peer connections, active document files, and live cursor coordinates.
+- **Viewport Multi-Cursor Engine**: Renders remote peer cursors directly inside the editor buffer with distinct ANSI color badges.
+- **In-Editor Broadcast Chat (`Alt+Shift+C`)**: Team messaging channel with timestamps and sender attribution.
+
+### 3.14 Project Planning & Roadmap Goal Management (`src/plan/`)
+- **Goal Engine**: Structured tracking of roadmap goals with categories (Core, Feature, Bugfix, Perf, Security) and priority levels (Low, Med, High, Critical).
+- **Status Lifecycle**: Cyclical progression (`TODO` -> `IN_PROGRESS` -> `REVIEW` -> `DONE`) with progress bar calculations.
+- **Plan Dashboard Modal (`Alt+Shift+P`)**: Interactive goal manager with category filtering (`Tab`), status cycling (`Space`), and progress adjusting (`+`/`-`).
+
+### 3.15 Turbo Boost Performance Engine (`src/boost/`)
+- **Dirty-Row Bitmask Skip**: High-speed dirty-row bitmap caching clean rows to skip redundant re-rendering.
+- **Redundant ANSI Compactor**: Strips duplicate adjacent escape codes, cutting byte transmission by up to 35%.
+- **Zero-Allocation Memory Arena**: Pre-allocated 64KB aligned scratch arena eliminating malloc thrashing during active editing.
+- **Boost Telemetry HUD (`Alt+Shift+T`)**: Real-time FPS, frame latency in microseconds, dirty rows skipped, and bytes saved.
+
+### 3.16 Claw Operating System Convergence (`src/os/`)
+- **System Telemetry**: Native hardware detection (CPU cores, architecture, RAM metrics, kernel release).
+- **Self-Hosting Verification**: Automated verification confirming local compiler (`gcc`/`clang`), `make`, and `git` readiness.
+- **ClawOS Platform Dashboard (`Alt+Shift+O`)**: Full-screen developer OS overview and environment verification.
+
 ---
 
 ## 4. Complete Core Data Structures
@@ -199,7 +238,14 @@ typedef struct {
 typedef struct {
     int x;                  /* Column offset (0-indexed) */
     int y;                  /* Row offset (0-indexed) */
+    int desiredX;           /* Sticky desired column for vertical movement */
 } Cursor;
+
+typedef struct {
+    int active;             /* 1 if selection range is currently active */
+    int startX, startY;     /* Selection start coordinates */
+    int endX, endY;         /* Selection end coordinates */
+} Selection;
 
 typedef struct {
     int screenRows;         /* Terminal height in characters */
@@ -214,17 +260,17 @@ typedef struct {
 ```c
 typedef struct {
     int id;                                /* Unique buffer ID */
-    int active;                            /* Active slot flag */
-    char filename[512];                    /* Full path or empty for [Untitled] */
-    char displayName[128];                 /* Base name for status bar / tabs */
+    char filename[BUFFER_PATH_MAX];        /* Full path (1024 bytes) or empty for [Untitled] */
+    char displayName[BUFFER_NAME_MAX];     /* Base name (256 bytes) for status bar / tabs */
     Buffer doc;                            /* Complete document rows */
     Cursor cursor;                         /* Cursor position */
     int rowOffset;                         /* Viewport row offset */
     int colOffset;                         /* Viewport col offset */
+    int active;                            /* Active slot flag */
 } FileBuffer;
 
 typedef struct {
-    FileBuffer buffers[BUFFER_MAX_COUNT];  /* Max 64 open buffers */
+    FileBuffer buffers[BUFFER_MAX_COUNT];  /* Max 32 open buffers */
     int count;                             /* Total count of buffers */
     int activeIndex;                       /* Current active buffer index */
 } BufferManager;
@@ -277,34 +323,41 @@ typedef struct {
 | `Alt+S` | `CMD_SESSION_SAVE` | Explicitly serialize current session to `.claw/session.claw` |
 | `Alt+R` | `CMD_SESSION_RESTORE` | Restore previous workspace session & open files |
 
-### Text Navigation & Editing
+### Text Navigation, Selection & Editing
 | Shortcut | Action Enum | Description |
 |---|---|---|
 | `Arrow Keys` | — | Move cursor up, down, left, right |
+| `Shift+Arrows` | — | Dynamically extend text selection range (Up, Down, Left, Right) |
 | `Ctrl+Left` | `CMD_WORD_LEFT` | Jump cursor one word to the left |
 | `Ctrl+Right` | `CMD_WORD_RIGHT` | Jump cursor one word to the right |
 | `Home` | `CMD_HOME` | Jump to start of line |
 | `End` | `CMD_END` | Jump to end of line |
+| `PageUp` / `PageDown` | `CMD_PAGE_UP` / `CMD_PAGE_DOWN` | Scroll cursor one viewport page up / down |
+| `Ctrl+Home` / `Ctrl+End` | `CMD_FILE_START` / `CMD_FILE_END` | Jump to beginning / end of file |
+| `Shift+Home` / `Shift+End` | — | Select to beginning / end of current line |
+| `Ctrl+A` (in Editor) | — | Select all text across entire document |
 | `Alt+G` | `CMD_GOTO_LINE` | Open Go-To-Line prompt modal (`Ln:Col`) |
 | `Alt+]` | `CMD_GOTO_BRACKET` | Jump cursor to matching delimiter `()`, `[]`, `{}` |
 | `Ctrl+Z` | `CMD_UNDO` | Undo last editing action |
 | `Ctrl+Y` | `CMD_REDO` | Redo previously undone action |
 | `Alt+D` | `CMD_DUPLICATE_LINE` | Duplicate current line directly below |
-| `Shift+Up` | `CMD_MOVE_LINE_UP` | Swap current line upward |
-| `Shift+Down` | `CMD_MOVE_LINE_DOWN` | Swap current line downward |
+| `Alt+Shift+Up` / `Alt+Shift+Down` | `CMD_MOVE_LINE_UP/DN` | Swap current line upward / downward |
 | `Alt+/` | `CMD_COMMENT_LINE` | Toggle single-line / block comment on current line |
 | `Alt+J` | `CMD_JOIN_LINES` | Join current line with subsequent line |
 | `Tab` | — | Smart indentation (4 spaces / tab stop) |
 | `Shift+Tab` | `CMD_UNINDENT` | Outdent / remove leading indentation spaces |
-| `Backspace` | — | Delete previous char or smart backspace indent |
-| `Delete` | — | Delete forward character |
+| `Backspace` | — | Delete previous char, smart backspace indent, or active selection |
+| `Delete` | — | Delete forward character or active text selection |
+| `Esc` | — | Clear active text selection or search match highlights |
 
 ### Search & Replace
 | Shortcut | Action Enum | Description |
 |---|---|---|
-| `Ctrl+F` | `CMD_SEARCH` | Open interactive search prompt (Esc cancels) |
+| `Ctrl+F` | `CMD_SEARCH` | Open interactive search prompt (real-time live match refresh) |
+| `Down` / `Ctrl+N` (in Search) | — | Live jump focus to next match while in search prompt |
+| `Up` / `Ctrl+P` (in Search) | — | Live jump focus to previous match while in search prompt |
 | `Ctrl+R` | `CMD_REPLACE` | Open interactive replace prompt |
-| `Ctrl+A` (in Replace) | `CMD_REPLACE_ALL` | Replace all occurrences in entire document |
+| `Ctrl+A` (in Replace) | `CMD_REPLACE_ALL` | Replace all occurrences in entire document (substring & symbols) |
 | `Ctrl+N` | `CMD_NEXT_MATCH` | Jump to next search match |
 | `Ctrl+P` | `CMD_PREV_MATCH` | Jump to previous search match |
 | `Esc` | — | Clear search highlight & exit search prompt |
@@ -386,7 +439,17 @@ typedef struct {
 | `Alt+1` | `CMD_STATUSBAR_SETTINGS`| Open status bar display settings modal |
 | `Alt+2` | `CMD_LAYOUT_SETTINGS` | Open layout settings modal (line numbers, gutter) |
 | `Alt+3` | `CMD_THEME_MAKER` | Open Theme Maker palette editor |
-| `Alt+4` | `CMD_THEME_MANAGER` | Open Theme Manager (export, import, activate) |
+| `Alt+4` | `CMD_THEME_MANAGER` | Open Theme Manager (Up/Down navigate all 10 built-in & custom themes, Enter activate) |
+
+### Evolution Extensions (Phases 14–18)
+| Shortcut | Action Enum | Description |
+|---|---|---|
+| `Alt+Shift+W` | `CMD_SWARM_DASHBOARD` | Open Swarm Intelligence Dashboard modal |
+| `Alt+Shift+C` | `CMD_TEAMWORK_CHAT` | Open Teamwork Collaboration & Chat modal |
+| `Alt+Shift+P` | `CMD_PLAN_DASHBOARD` | Open Project Planning & Roadmap Goal Dashboard |
+| `Alt+Shift+B` | `CMD_BOOST_TOGGLE` | Toggle Turbo Boost Engine on/off |
+| `Alt+Shift+T` | `CMD_BOOST_DASHBOARD` | Open Turbo Boost Performance Telemetry HUD |
+| `Alt+Shift+O` | `CMD_OS_SYSTEM_INFO` | Open ClawOS Platform Convergence Dashboard |
 
 ---
 
@@ -395,7 +458,7 @@ typedef struct {
 ### Primary Makefile Targets
 - `make` or `make all`: Compiles the optimized `claw` binary.
 - `make asan`: Cleans and compiles `claw` with AddressSanitizer and UndefinedBehaviorSanitizer (`-fsanitize=address,undefined -fno-omit-frame-pointer`).
-- `make test`: Compiles and executes all 14 standalone test suites sequentially with automated assertion validation.
+- `make test`: Compiles and executes all 20 standalone test suites sequentially with automated assertion validation.
 - `make clean`: Removes all `.o` objects, test binaries, and compiled target executables.
 - `make rebuild`: Full clean and rebuild.
 
@@ -404,7 +467,7 @@ typedef struct {
 2. `file_test`: File loading, atomic saving, CRLF line ending preservation.
 3. `input_test`: Terminal rawmode escape sequence decoding and modifier bitmasks.
 4. `workspace_test`: Workspace root path detection and configuration loading.
-5. `session_test`: Workspace session serialization and recovery.
+5. `session_test`: Workspace session persistence and document restoration.
 6. `bookmark_test`: Line bookmark toggling, cycling, and clearing.
 7. `phase5_test`: Workspace Explorer and Quick File Switcher integration.
 8. `project_test`: Project task execution and compiler diagnostic line parsing.
@@ -414,7 +477,12 @@ typedef struct {
 12. `phase11_test`: LSP protocol framing, code completion, definitions, hover, references, and code actions.
 13. `phase12_test`: DAP debugging protocol, breakpoints, stepping, remote VFS, and project scaffolding templates.
 14. `phase13_test`: SHA-256 hash engine, HMAC digital signatures, .cpkg package bundling, and marketplace catalogue.
-15. `bugfixes_test`: Regression suite verifying all 30+ fixed bugs (search infinite loops, buffer overreads, smart backspace undo, horizontal divider alignment, comment toggle search refresh, etc.).
+15. `phase14_test`: Swarm multi-agent registry, task creation, dispatch, proposal diffs, and consensus voting.
+16. `phase15_test`: Teamwork session presence, remote cursor tracking, multi-cursor coordinates, and broadcast chat.
+17. `phase16_test`: Project planning goal model, cyclical status transitions, progress calculations, and file persistence.
+18. `phase17_test`: Turbo boost dirty-row bitmask, ANSI compression, scratch memory arena, and telemetry.
+19. `phase18_test`: ClawOS platform convergence, hardware diagnostics, and toolchain self-hosting verification.
+20. `bugfixes_test`: Regression suite verifying 21 targeted bug fixes (search infinite loops, buffer overreads, smart backspace undo, horizontal divider alignment, comment toggle search refresh, operator/substring search matching, CSI `readKey` `Ctrl+Arrow`/`Shift+Arrow`, `selectionDelete` + Undo, `moveCursorUp`/`Down` OOB clamping, `replaceCurrentMatch`/`replaceAllMatches`/empty `refreshSearchMatches`, `bufferManagerFreeAll` no-UAF, `boostCompressAnsi`/`boostArenaAlloc`, `osVerifySelfHosting`, `planLoad` empty fields, `packageExtractArchive` empty-signature rejection).
 
 ---
 

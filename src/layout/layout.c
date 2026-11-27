@@ -13,6 +13,11 @@ void layoutInit(void)
     layoutState.wideMode = 0;
 }
 
+int layoutIsStatusBarVisible(void)
+{
+    return layoutState.showStatusBar;
+}
+
 void layoutToggleLineNumbers(void)
 {
     layoutState.showLineNumbers = !layoutState.showLineNumbers;

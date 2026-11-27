@@ -17,14 +17,14 @@ void configInit(void) {
   editorConfig.showLineNumbers = 1;
   editorConfig.showWelcome = 1;
   editorConfig.showStatusBar = 1;
-  editorConfig.statusbarShowVersion = -1;
-  editorConfig.statusbarShowWorkspace = -1;
-  editorConfig.statusbarShowFilename = -1;
-  editorConfig.statusbarShowLanguage = -1;
-  editorConfig.statusbarShowGit = -1;
-  editorConfig.statusbarShowBookmarks = -1;
-  editorConfig.statusbarShowTheme = -1;
-  editorConfig.statusbarShowLineCount = -1;
+  editorConfig.statusbarShowVersion = 1;
+  editorConfig.statusbarShowWorkspace = 1;
+  editorConfig.statusbarShowFilename = 1;
+  editorConfig.statusbarShowLanguage = 1;
+  editorConfig.statusbarShowGit = 1;
+  editorConfig.statusbarShowBookmarks = 1;
+  editorConfig.statusbarShowTheme = 1;
+  editorConfig.statusbarShowLineCount = 1;
   snprintf(editorConfig.keymapName, sizeof(editorConfig.keymapName), "default");
 }
 
@@ -50,9 +50,16 @@ int configLoad(const char *path) {
   if (!fp)
     return 0;
 
-  char line[256];
+  char line[1024];
 
   while (fgets(line, sizeof(line), fp)) {
+    /* If line exceeded buffer, drain remainder up to newline. */
+    if (!strchr(line, '\n') && !feof(fp)) {
+      int ch;
+      while ((ch = fgetc(fp)) != '\n' && ch != EOF) {
+      }
+    }
+
     /* Strip the trailing newline. */
     line[strcspn(line, "\r\n")] = '\0';
 
@@ -140,31 +147,46 @@ int configSaveStatusBarSettings(const int values[], int count)
     char directory[512];
     snprintf(directory, sizeof(directory), "%s", userConfigPath);
 
-    char *slash = strrchr(directory, '/');
-    if (!slash)
-        return 0;
-
-    *slash = '\0';
-
-    /* Create missing parent directories. */
-    for (char *p = directory + 1; ; p++)
+    char *slash = NULL;
+    for (char *p = directory; *p; p++)
     {
-        if (*p == '/' || *p == '\0')
+        if (*p == '/' || *p == '\\')
+            slash = p;
+    }
+
+    if (slash && slash != directory)
+    {
+        *slash = '\0';
+
+        char *start = directory;
+        if (start[0] && start[1] == ':' && (start[2] == '/' || start[2] == '\\'))
+            start += 3;
+        else if (start[0] == '/' || start[0] == '\\')
+            start += 1;
+
+        /* Create missing parent directories. */
+        for (char *p = start; ; p++)
         {
-            char saved = *p;
-            *p = '\0';
+            if (*p == '/' || *p == '\\' || *p == '\0')
+            {
+                char saved = *p;
+                *p = '\0';
 
+                if (*directory)
+                {
 #ifdef _WIN32
-            if (mkdir(directory) != 0 && errno != EEXIST)
+                    if (mkdir(directory) != 0 && errno != EEXIST)
 #else
-            if (mkdir(directory, 0700) != 0 && errno != EEXIST)
+                    if (mkdir(directory, 0700) != 0 && errno != EEXIST)
 #endif
-                return 0;
+                        return 0;
+                }
 
-            *p = saved;
+                *p = saved;
 
-            if (saved == '\0')
-                break;
+                if (saved == '\0')
+                    break;
+            }
         }
     }
 
@@ -253,6 +275,9 @@ int configSaveStatusBarSettings(const int values[], int count)
         return 0;
     }
 
+#ifdef _WIN32
+    remove(userConfigPath);
+#endif
     if (rename(tempPath, userConfigPath) != 0)
     {
         remove(tempPath);

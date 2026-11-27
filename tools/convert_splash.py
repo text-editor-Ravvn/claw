@@ -1,18 +1,61 @@
 """
-Converts assets/claw-splash.png into assets/claw-splash.ansi using real ASCII characters
-matching the CLAW branding palette (silver metallic creature + cyan CLAW logo).
+Converts assets/claw-splash.png into high-resolution 24-bit True-Color Unicode half-block art
+for assets/claw-splash.ansi, doubling vertical pixel resolution inside the terminal fallback.
 """
-import math
 import os
 import sys
 
 SOURCE = "assets/claw-splash.png"
 OUTPUT = "assets/claw-splash.ansi"
-COLS = 100
-ROWS = 40
-RAMP = " .claw"
-LETTERS = "CLAW"
-LETTER_EDGES = [0.3155, 0.4665, 0.6563]
+COLS = 110
+ROWS = 42
+PIXEL_ROWS = ROWS * 2
+TAGLINE = "Terminal-First Lightweight IDE & Text Editor"
+BLACK_LUM_CUTOFF = 18
+
+
+def sample_cell_rgb(pixels, x0, y0, x1, y1, width, height):
+    sum_r = 0
+    sum_g = 0
+    sum_b = 0
+    max_lum = -1
+    peak_rgb = (0, 0, 0)
+    count = 0
+
+    for py in range(y0, min(y1, height)):
+        for px in range(x0, min(x1, width)):
+            r, g, b = pixels[px, py]
+            sum_r += r
+            sum_g += g
+            sum_b += b
+            count += 1
+            lum = (r * 299 + g * 587 + b * 114) // 1000
+            if lum > max_lum:
+                max_lum = lum
+                peak_rgb = (r, g, b)
+
+    if count == 0:
+        return (0, 0, 0)
+
+    mean_r = sum_r / count
+    mean_g = sum_g / count
+    mean_b = sum_b / count
+
+    # Blend mean + local peak so thin 1px ASCII strokes remain sharp instead of blurring out
+    r = int(round(0.65 * mean_r + 0.35 * peak_rgb[0]))
+    g = int(round(0.65 * mean_g + 0.35 * peak_rgb[1]))
+    b = int(round(0.65 * mean_b + 0.35 * peak_rgb[2]))
+
+    lum = (r * 299 + g * 587 + b * 114) // 1000
+    if lum < BLACK_LUM_CUTOFF:
+        return (0, 0, 0)
+
+    # Slight contrast stretch to keep pure silver/cyan strokes vivid
+    r = min(255, int(r * 1.12))
+    g = min(255, int(g * 1.12))
+    b = min(255, int(b * 1.12))
+    return (r, g, b)
+
 
 def main():
     if not os.path.exists(SOURCE):
@@ -30,98 +73,96 @@ def main():
     bg.alpha_composite(im)
     im = bg.convert("RGB")
 
+    # Crop tight to the non-black artwork so no terminal rows/cols are wasted on empty borders
+    mask = im.point(lambda p: 255 if p > 24 else 0)
+    bbox = mask.getbbox()
+    if bbox:
+        pad = 4
+        x0 = max(0, bbox[0] - pad)
+        y0 = max(0, bbox[1] - pad)
+        x1 = min(im.size[0], bbox[2] + pad)
+        y1 = min(im.size[1], bbox[3] + pad)
+        im = im.crop((x0, y0, x1, y1))
+
     width, height = im.size
     pixels = im.load()
 
     xs = [round(x * width / COLS) for x in range(COLS + 1)]
-    ys = [round(y * height / ROWS) for y in range(ROWS + 1)]
+    ys = [round(y * height / PIXEL_ROWS) for y in range(PIXEL_ROWS + 1)]
 
-    density = []
-    blue = []
-    bright = []
-
-    for y in range(ROWS):
-        y0, y1 = ys[y], ys[y + 1]
+    grid = []
+    for py_idx in range(PIXEL_ROWS):
+        y0, y1 = ys[py_idx], ys[py_idx + 1]
         if y1 <= y0:
             y1 = y0 + 1
-        for x in range(COLS):
-            x0, x1 = xs[x], xs[x + 1]
+        row_rgb = []
+        for px_idx in range(COLS):
+            x0, x1 = xs[px_idx], xs[px_idx + 1]
             if x1 <= x0:
                 x1 = x0 + 1
-            sum_lum = 0
-            sum_blue = 0
-            for py in range(y0, min(y1, height)):
-                for px in range(x0, min(x1, width)):
-                    r, g, b_val = pixels[px, py]
-                    lum = (r * 299 + g * 587 + b_val * 114) // 1000
-                    sum_lum += lum
-                    sat = max(0, b_val - max(r, g))
-                    sum_blue += lum * sat
-
-            area = (x1 - x0) * (y1 - y0)
-            d = sum_lum / (area * 255.0)
-            density.append(d)
-            b_ratio = (sum_blue / (sum_lum * 255.0)) if sum_lum > 0 else 0.0
-            blue.append(b_ratio)
-            if d > 0.02:
-                bright.append(d)
-
-    bright.sort()
-    ref = bright[int(len(bright) * 0.80)] if bright else 1.0
-    ref = max(0.05, ref)
-    top = len(RAMP) - 2
+            row_rgb.append(sample_cell_rgb(pixels, x0, y0, x1, y1, width, height))
+        grid.append(row_rgb)
 
     lines = []
-    for y in range(ROWS):
+    for r in range(ROWS):
+        top_row = grid[r * 2]
+        bot_row = grid[r * 2 + 1]
         sb = []
-        last_color = ""
+        last_sgr = ""
         for x in range(COLS):
-            ci = y * COLS + x
-            d = density[ci] / ref
-            d = min(1.0, max(0.0, d))
-            v = math.sqrt(d * math.sqrt(d))
-
-            ch = " "
-            t = 0.0
-            if v >= 0.07:
-                idx = int(v * top + 0.5)
-                idx = max(1, min(top, idx))
-                ch = RAMP[idx]
-                t = min(1.0, blue[ci] * 2.5)
-                if t > 0.4:
-                    if idx <= 1:
-                        ch = "."
-                    else:
-                        frac = (x + 0.5) / COLS
-                        li = sum(frac > edge for edge in LETTER_EDGES)
-                        ch = LETTERS[li]
-
-            if ch != " ":
-                r_col = int(226 + (40 - 226) * t)
-                g_col = int(226 + (160 - 226) * t)
-                b_col = int(228 + (255 - 228) * t)
-                col_str = f"\033[1;38;2;{r_col};{g_col};{b_col}m" if t > 0.4 else f"\033[38;2;{r_col};{g_col};{b_col}m"
-                if col_str != last_color:
-                    sb.append(col_str)
-                    last_color = col_str
-                sb.append(ch)
-            else:
-                if last_color:
+            top = top_row[x]
+            bot = bot_row[x]
+            if top == (0, 0, 0) and bot == (0, 0, 0):
+                if last_sgr:
                     sb.append("\033[0m")
-                    last_color = ""
+                    last_sgr = ""
                 sb.append(" ")
+            elif bot == (0, 0, 0):
+                sgr = f"\033[0;38;2;{top[0]};{top[1]};{top[2]}m"
+                if sgr != last_sgr:
+                    sb.append(sgr)
+                    last_sgr = sgr
+                sb.append("▀")
+            elif top == (0, 0, 0):
+                sgr = f"\033[0;38;2;{bot[0]};{bot[1]};{bot[2]}m"
+                if sgr != last_sgr:
+                    sb.append(sgr)
+                    last_sgr = sgr
+                sb.append("▄")
+            elif top == bot:
+                sgr = f"\033[0;38;2;{top[0]};{top[1]};{top[2]}m"
+                if sgr != last_sgr:
+                    sb.append(sgr)
+                    last_sgr = sgr
+                sb.append("█")
+            else:
+                sgr = (
+                    f"\033[38;2;{top[0]};{top[1]};{top[2]};"
+                    f"48;2;{bot[0]};{bot[1]};{bot[2]}m"
+                )
+                if sgr != last_sgr:
+                    sb.append(sgr)
+                    last_sgr = sgr
+                sb.append("▀")
 
-        if last_color:
+        if last_sgr:
             sb.append("\033[0m")
-
         lines.append("".join(sb))
 
-    with open(OUTPUT, "w", encoding="utf-8") as f:
-        for l in lines:
-            f.write(l + "\n")
+    lines.append("")
+    pad_left = max(0, (COLS - len(TAGLINE)) // 2)
+    lines.append((" " * pad_left) + f"\033[1;38;2;0;225;255m{TAGLINE}\033[0m")
 
-    print(f"Created {OUTPUT} with pure ASCII characters ({COLS} columns x {ROWS} rows)")
+    with open(OUTPUT, "w", encoding="utf-8") as f:
+        for line in lines:
+            f.write(line + "\n")
+
+    print(
+        f"Created {OUTPUT} with 24-bit half-block pixels "
+        f"({COLS} cols x {ROWS} rows = {COLS}x{PIXEL_ROWS} effective px)"
+    )
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

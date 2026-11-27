@@ -46,6 +46,10 @@ int themeNext(void);
 
 const char *themeCurrentName(void);
 
+const char *themeBuiltinName(size_t index);
+
+int themeCurrentIndex(void);
+
 const char *themeColor(
     int hlType
 );

@@ -17,7 +17,8 @@ static void getWindowSize(int *rows, int *cols)
 {
     struct winsize ws;
 
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == -1)
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == -1 ||
+        ws.ws_row == 0 || ws.ws_col == 0)
     {
         *rows = 24;
         *cols = 80;
@@ -26,6 +27,33 @@ static void getWindowSize(int *rows, int *cols)
 
     *rows = ws.ws_row;
     *cols = ws.ws_col;
+}
+
+int viewportVisualCol(const Row *row, int byteCol)
+{
+    if (!row || !row->chars || byteCol <= 0)
+        return 0;
+
+    int limit = byteCol;
+    if (limit > row->size)
+        limit = row->size;
+
+    int tabStop = configTabWidth();
+    if (tabStop < 1)
+        tabStop = 4;
+
+    int vis = 0;
+    for (int i = 0; i < limit; i++)
+    {
+        unsigned char c = (unsigned char)row->chars[i];
+        if (c == '\r')
+            continue;
+        if (c == '\t')
+            vis += tabStop - (vis % tabStop);
+        else if ((c & 0xC0) != 0x80)
+            vis++;
+    }
+    return vis;
 }
 
 void viewportInit(void)
@@ -43,7 +71,8 @@ void viewportInit(void)
 void scrollEditor(void)
 {
     int termRows = terminalIsActive() ? integratedTerminal.height : 0;
-    int availRows = viewport.screenRows - 2 - termRows;
+    int bottomRows = layoutState.showStatusBar ? 2 : 1;
+    int availRows = viewport.screenRows - bottomRows - termRows;
     int availCols = viewport.screenCols - viewport.gutterWidth;
 
     if (splitIsActive())
@@ -55,6 +84,12 @@ void scrollEditor(void)
             int paneGutter = (layoutState.showLineNumbers && ap->width >= 15) ? viewport.gutterWidth : 0;
             availCols = ap->width - paneGutter;
         }
+    }
+    else if (layoutState.centeredMode && !layoutState.wideMode)
+    {
+        const int centeredWidth = 100;
+        if (availCols > centeredWidth)
+            availCols = centeredWidth;
     }
 
     if (availRows < 1)
@@ -74,23 +109,27 @@ void scrollEditor(void)
     if (viewport.rowOffset < 0)
         viewport.rowOffset = 0;
 
-    /* Horizontal scrolling */
+    /* Horizontal scrolling in visual display columns */
+    int visX = (cursor.y >= 0 && cursor.y < buffer.numRows && buffer.rows)
+                   ? viewportVisualCol(&buffer.rows[cursor.y], cursor.x)
+                   : cursor.x;
+
     int hMargin = HSCROLL_MARGIN;
     if (hMargin > availCols / 3)
         hMargin = availCols / 3;
     if (hMargin < 0)
         hMargin = 0;
 
-    if (cursor.x < viewport.colOffset + hMargin)
+    if (visX < viewport.colOffset + hMargin)
     {
-        viewport.colOffset = cursor.x - hMargin;
+        viewport.colOffset = visX - hMargin;
         if (viewport.colOffset < 0)
             viewport.colOffset = 0;
     }
 
-    if (cursor.x >= viewport.colOffset + availCols - hMargin)
+    if (visX >= viewport.colOffset + availCols - hMargin)
     {
-        viewport.colOffset = cursor.x - availCols + hMargin + 1;
+        viewport.colOffset = visX - availCols + hMargin + 1;
         if (viewport.colOffset < 0)
             viewport.colOffset = 0;
     }

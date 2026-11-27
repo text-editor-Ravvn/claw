@@ -25,7 +25,8 @@ enum EditorKey
     KEY_F9,
     KEY_F10,
     KEY_F11,
-    KEY_F12
+    KEY_F12,
+    INSERT_KEY
 };
 
 typedef struct
@@ -39,5 +40,7 @@ typedef struct
 
 KeyEvent decodeKeyChar(char c);
 KeyEvent readKey(void);
+int pasteIsActive(void);
+void pasteSetState(int active);
 
 #endif

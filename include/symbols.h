@@ -5,7 +5,7 @@
 
 #define SYMBOLS_MAX 512
 #define SYMBOL_NAME_MAX 128
-#define SYMBOL_PATH_MAX 512
+#define SYMBOL_PATH_MAX 1024
 #define SYMBOL_SIG_MAX 160
 
 typedef enum

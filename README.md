@@ -18,15 +18,15 @@ Current development includes a complete editor foundation, productivity features
 
 |       Property     |                      Value                     |
 |--------------------|------------------------------------------------|
-| Current Version    | v3.0                                           |
-| Active Phase       | All 13 Architecture Phases Completed           |
-| Development Status | Production Ready / Complete Platform           |
-| Completed Phases   | Phase 1 through Phase 13 (All 13 Phases Complete) |
+| Current Version    | v4.0                                           |
+| Active Phase       | All 18 Architecture Phases Completed           |
+| Development Status | Production Ready / Complete Platform & ClawOS  |
+| Completed Phases   | Phase 1 through Phase 18 (All 18 Phases Complete) |
 | Current Focus      | Complete Developer Platform & Operating System Foundation |
 
 ### Summary
 
-Claw has completed all 13 architecture phases: Core Editor Foundation, Productivity Foundation, Developer Platform, Advanced Editing Layer, Workspace Environment, Customization Platform, Project Tooling, IDE Foundation, Source Control Platform, Language Ecosystem, Intelligent IDE Services (LSP), Advanced Platform Services (DAP, Remote VFS, Templates), and Claw Ecosystem (Packaging, Signatures, Marketplace). Claw is now a complete terminal-first developer platform.
+Claw has completed all 18 evolutionary architecture phases: Core Editor Foundation, Productivity Foundation, Developer Platform, Advanced Editing Layer, Workspace Environment, Customization Platform, Project Tooling, IDE Foundation, Source Control Platform, Language Ecosystem, Intelligent IDE Services (LSP), Advanced Platform Services (DAP, Remote VFS, Templates), Claw Ecosystem (.cpkg & Marketplace), Swarm Intelligence (/swarm), Real-Time Teamwork (/teamwork), Project Planning & Goal Management (/plan, /goal), Turbo Boost Performance Engine (/boost), and Claw Operating System Convergence (Phase 18). Claw is now a complete terminal-first developer platform and self-hosting operating system foundation.
 
 ### Completed Architecture Phases
 
@@ -55,6 +55,16 @@ Claw has completed all 13 architecture phases: Core Editor Foundation, Productiv
 ✓ Phase 12 — Advanced Platform Services
 
 ✓ Phase 13 — Claw Ecosystem
+
+✓ Phase 14 — Swarm Intelligence Engine (`/swarm`)
+
+✓ Phase 15 — Real-Time Teamwork & Collaboration (`/teamwork`)
+
+✓ Phase 16 — Project Planning & Goal Management (`/plan`, `/goal`)
+
+✓ Phase 17 — Turbo Boost Performance Engine (`/boost`)
+
+✓ Phase 18 — Operating System Platform Convergence (ClawOS)
 
 ### Implemented Systems
 
@@ -196,9 +206,9 @@ Claw has completed all 13 architecture phases: Core Editor Foundation, Productiv
 - Inline gutter diagnostic indicators (`E` red for errors, `W` yellow for warnings, `I` cyan for info, `H` blue for hints)
 - Context-aware code completion engine querying language keywords and workspace identifiers with fuzzy prefix filtering
 - Interactive completion modal popup (`Ctrl+Space`) with category icons, details, and instant insertion
-- Go-to-Definition provider (`F12` / `Ctrl+]`) querying workspace symbols and active buffer declarations with automatic navigation
+- Go-to-Definition provider (`Ctrl+]`) querying workspace symbols and active buffer declarations with automatic navigation
 - Interactive hover documentation overlay (`Alt+K`) displaying symbol signatures, diagnostics, and documentation
-- Find All References engine (`Shift+F12`) scanning across open buffers and workspace files with scrollable reference browser
+- Find All References engine (`Alt+Shift+F`) scanning across open buffers and workspace files with scrollable reference browser
 - Code Actions & Refactoring framework (`Alt+Enter`) with QuickFix suggestions, extract variable, and organize imports
 - Comprehensive test suite in `tests/phase11_test.c` covering all 12 test suites with 100% pass rate
 
@@ -209,13 +219,13 @@ Claw has completed all 13 architecture phases: Core Editor Foundation, Productiv
 - DAP gutter visual indicators: `●` red circle for active breakpoints, `▶` yellow arrow for execution pointer
 - Multi-session debugger execution control (Start/Continue `F5`, Step Over `F10`, Step Into `F11`, Step Out `Shift+F11`, Stop `Shift+F5`)
 - Call stack inspector and variable scopes viewer (Locals, Arguments, Globals)
-- Centralized Debugger Dashboard modal (`Alt+D`) displaying thread state, call stack frames, and evaluated variables
+- Centralized Debugger Dashboard modal (`Alt+V`) displaying thread state, call stack frames, and evaluated variables
 - Remote VFS & File Transport Layer supporting `claw://`, `sftp://`, and `ssh://` URI protocols
 - Remote URI parser and canonical formatter extracting scheme, user, host, port, and remote path
 - Transparent remote file caching in `~/.claw/cache/remote/`, cache synchronization, and remote save
-- Interactive Remote Open modal dialog (`Alt+R`) with path autocomplete and host connection validation
+- Interactive Remote Open modal dialog (`Ctrl+Shift+U`) with path autocomplete and host connection validation
 - Project Scaffolding Engine with built-in templates for C (C99/C11 Makefile), Python (Poetry/pyproject.toml), Rust (Cargo), Go (Go Modules), and Modern Web (HTML5/ES6)
-- Interactive Project Creation Wizard (`Ctrl+Shift+N`) with template selector, project name prompt, and destination folder configuration
+- Interactive Project Creation Wizard (`Alt+N`) with template selector, project name prompt, and destination folder configuration
 - Comprehensive test suite in `tests/phase12_test.c` covering all 12 test suites with 100% pass rate
 
 ### Completed Phase 13 — Claw Ecosystem
@@ -227,7 +237,7 @@ Claw has completed all 13 architecture phases: Core Editor Foundation, Productiv
 - Extension Marketplace Catalogue featuring curated extensions across Themes, Languages, Tooling, LSP, and Productivity
 - Fast case-insensitive marketplace search, keyword filtering, and category browsing
 - Complete extension lifecycle management: install, upgrade/update, check updates, and uninstallation
-- Interactive Extension Marketplace UI modal (`Alt+P`) with category tab switching, search input mode (`/`), and single-key install/update commands
+- Interactive Extension Marketplace UI modal (`Ctrl+Shift+M`, Package Manager `Alt+Shift+M`) with category tab switching, search input mode (`/`), and single-key install/update commands
 - Comprehensive test suite in `tests/phase13_test.c` covering all 13 test suites with 100% pass rate
 
 ## Completed Features
@@ -913,10 +923,21 @@ claw/
 ├── tests/
 │   ├── bookmark_test.c             Bookmark engine unit tests
 │   ├── buffer_test.c               Buffer and row manipulation tests
+│   ├── bugfixes_test.c             21 targeted bugfix regression tests
 │   ├── file_test.c                 File I/O and persistence tests
 │   ├── git_test.c                  Git integration test harness
 │   ├── input_test.c                Input decoding and keymap tests
 │   ├── phase5_integration_test.c   Full workspace integration test suite
+│   ├── phase8_test.c               Multi-buffer, split panes, terminal, symbols
+│   ├── phase10_test.c              Syntax highlighting & theme engine tests
+│   ├── phase11_test.c              LSP services tests
+│   ├── phase12_test.c              DAP, Remote VFS & templates tests
+│   ├── phase13_test.c              Marketplace, SHA-256 & .cpkg tests
+│   ├── phase14_test.c              Swarm intelligence tests
+│   ├── phase15_test.c              Teamwork collaboration tests
+│   ├── phase16_test.c              Project planning & goal tests
+│   ├── phase17_test.c              Turbo Boost performance tests
+│   ├── phase18_test.c              ClawOS platform convergence tests
 │   ├── project_test.c              Phase 7 project tooling and diagnostics tests
 │   ├── session_test.c              Session serialization and recovery tests
 │   └── workspace_test.c            Workspace detection and root resolution tests
@@ -1262,7 +1283,7 @@ Run the complete automated test suite across all subsystems:
 make test
 ```
 
-This compiles and executes all 8 standalone unit and integration suites:
+This compiles and executes all 20 standalone unit and integration suites (also verified under `make asan` / `-fsanitize=address,undefined`):
 - `buffer_test` — Buffer memory allocation, row manipulation, and cursor boundaries
 - `file_test` — File I/O, atomic write, Save-As workflows, and persistence
 - `input_test` — Terminal keyboard decoding, escape sequences, and keymap actions
@@ -1271,6 +1292,18 @@ This compiles and executes all 8 standalone unit and integration suites:
 - `bookmark_test` — Gutter bookmark creation, deletion, and cyclic navigation
 - `phase5_integration_test` — End-to-end workspace lifecycle, file switcher, and explorer
 - `project_test` — Phase 7 project discovery, task runner, and compiler diagnostics parser
+- `phase8_test` — Multi-buffer manager, split panes, integrated terminal, and symbol indexer
+- `git_test` — Git repository dashboard, diff, log, branch, stash, and gutter markers
+- `phase10_test` — Multi-language syntax highlighting and theme engine
+- `phase11_test` — LSP client framing, completion, hover, definition, references, and diagnostics
+- `phase12_test` — DAP debugger, Remote VFS, and project scaffolding templates
+- `phase13_test` — SHA-256, HMAC-SHA256, `.cpkg` packaging, and marketplace catalogue
+- `phase14_test` — Swarm intelligence registry, task dispatch, and consensus voting
+- `phase15_test` — Teamwork presence, multi-cursor rendering, and chat broadcast
+- `phase16_test` — Project planning goals, lifecycle transitions, and `.claw/goals.conf` persistence
+- `phase17_test` — Turbo Boost dirty-row bitmask, ANSI compression, and scratch memory arena
+- `phase18_test` — ClawOS hardware telemetry and self-hosting toolchain verification
+- `bugfixes_test` — 21 targeted regression tests covering input CSI decoding, selection/undo, search/replace, buffer lifecycle, boost, OS, plan, and package verification
 
 ### Install Globally
 
@@ -1296,10 +1329,13 @@ Run from anywhere:
 claw
 ```
 
-Open a file:
+Open one or more files (up to 32 buffers), jump to a line, or inspect CLI flags:
 
 ```bash
-claw notes.txt
+claw --help          # Show usage and options (-h, --help)
+claw --version       # Show Claw version (-v, --version)
+claw +42 notes.txt   # Open notes.txt and jump to line 42
+claw a.c b.c         # Open multiple files into separate buffers
 ```
 
 ### Uninstall
@@ -2312,7 +2348,7 @@ Ctrl + B                    Git Blame Inspector View
 
 ### Phase 10 — Language Ecosystem
 
-**Status:** Active Target / In Progress
+**Status:** Complete
 
 - Python support
 - Java support
@@ -2328,7 +2364,7 @@ Ctrl + B                    Git Blame Inspector View
 
 ### Phase 11 — Intelligent IDE Services
 
-**Status:** Planned
+**Status:** Complete
 
 - Language Server Protocol (LSP)
 - Code completion
@@ -2342,7 +2378,7 @@ Ctrl + B                    Git Blame Inspector View
 
 ### Phase 12 — Advanced Platform Services
 
-**Status:** Planned
+**Status:** Complete
 
 - Remote development
 - Workspace synchronization
@@ -2355,7 +2391,7 @@ Ctrl + B                    Git Blame Inspector View
 
 ### Phase 13 — Claw Ecosystem
 
-**Status:** Vision
+**Status:** Complete
 
 - Plugin marketplace
 - Community extensions
@@ -2365,6 +2401,62 @@ Ctrl + B                    Git Blame Inspector View
 - Collaborative development features
 - AI-assisted workflows
 - Modern terminal-first development platform
+
+---
+
+### Phase 14 — Swarm Intelligence Engine (`/swarm`)
+
+**Status:** Complete
+
+- Multi-agent specialist registry
+- Autonomous task dispatching
+- Code proposal diff generation
+- Consensus voting and threshold validation
+- Interactive Swarm Dashboard modal
+
+---
+
+### Phase 15 — Real-Time Teamwork & Collaboration (`/teamwork`)
+
+**Status:** Complete
+
+- Peer presence and room session protocol
+- Multi-cursor viewport rendering with ANSI user badges
+- Team broadcast messaging and real-time chat
+- Shared workspace state synchronization
+
+---
+
+### Phase 16 — Project Planning & Goal Management (`/plan`, `/goal`)
+
+**Status:** Complete
+
+- Structured goal and milestone tracker
+- Cyclical status progression (TODO -> IN_PROGRESS -> REVIEW -> DONE)
+- Progress metrics, velocity calculations, and atomic persistence
+- Interactive Plan and Goal Dashboard modal
+
+---
+
+### Phase 17 — Turbo Boost Performance Engine (`/boost`)
+
+**Status:** Complete
+
+- Dirty-row bitmask skip cache
+- Redundant ANSI sequence compaction
+- Zero-allocation 64KB scratch memory arena
+- Performance telemetry HUD (FPS, latency, cache hits)
+
+---
+
+### Phase 18 — Operating System Platform Convergence (ClawOS)
+
+**Status:** Complete
+
+- System hardware and kernel telemetry
+- Toolchain self-hosting verification (compiler, make, git)
+- ClawOS bootstrap environment and standalone developer platform
+- Unified 18-phase platform convergence
 
 ---
 
@@ -2728,6 +2820,110 @@ Ctrl + B                    Git Blame Inspector View
 
 ---
 
+### Phase 10 — Language Ecosystem
+
+#### Completed
+
+- Multi-language lexical syntax highlighting engine supporting C, Python, JavaScript, TypeScript, Rust, Go, Markdown, HTML, and JSON
+- Language definitions with keyword registries, preprocessor tokens, and string/comment delimiter matchers
+- Per-row highlight token caching (`Row.hl`) with multi-line comment and string state tracking (`Row.hlOpenState`)
+- Language-aware smart indentation and single-line / block comment toggling
+
+---
+
+### Phase 11 — Intelligent IDE Services (LSP)
+
+#### Completed
+
+- Language Server Protocol (LSP) JSON-RPC client and transport abstraction
+- Context-aware code completion popup (`Ctrl+Space`) triggered at cursor location
+- Direct symbol definition resolution (`Ctrl+]`) opening target files and jumping to line/col
+- Interactive hover documentation popup (`Alt+K`) rendering type signatures and docstrings
+- Cross-project reference locator (`Alt+Shift+F`) gathering symbol usages into a jump list
+- Code actions & quick-fix modal (`Alt+Enter`)
+- Real-time compiler diagnostics with gutter error (`E`) and warning (`W`) severity markers
+
+---
+
+### Phase 12 — Advanced Platform Services (DAP, Remote, Templates)
+
+#### Completed
+
+- Debug Adapter Protocol (DAP) client engine with breakpoint toggling (`F9`), launch/continue (`F5`), stop (`Shift+F5`), pause (`F6`), step-over (`F10`), step-into (`F11`), and step-out (`Shift+F11`)
+- Visual breakpoint indicator (`B`) and execution pointer (`>`) in editor line gutter
+- Comprehensive DAP debugger dashboard (`Alt+V`) displaying call stack frames and local variables
+- Remote Virtual File System (`Ctrl+Shift+U`) supporting SSH and HTTPS remote file fetching, local caching, and remote saving
+- Interactive Project Scaffolding Wizard (`Alt+N`) generating complete project trees for C, Rust, Go, Python, and Web
+
+---
+
+### Phase 13 — Claw Ecosystem (.cpkg & Marketplace)
+
+#### Completed
+
+- Digitally signed extension archive format (.cpkg) with binary magic header, manifest JSON length, and payload
+- Cryptographic SHA-256 hash calculation engine and HMAC-SHA256 digital signature validation
+- Package manifest parser and integrity verification preventing tampered extension installation
+- Interactive Marketplace Modal (`Ctrl+Shift+M`) with search filtering, category tabs (Themes, Languages, Tools, LSP, Productivity), install, upgrade, and uninstall workflows
+
+---
+
+### Phase 14 — Swarm Intelligence Engine (`/swarm`)
+
+#### Completed
+
+- Autonomous multi-agent coordination protocol with agent specialist registry (Reviewer, Refactor, Security, Tester, Architect)
+- Dynamic task creation, file/line targeting, and autonomous dispatching to idle swarm agents
+- Automated code proposal diff generation with confidence scoring (0–100%)
+- Multi-agent consensus voting engine with approval thresholds and merge application
+- Interactive Swarm Intelligence Dashboard modal (`Alt+Shift+W`) for real-time monitoring and task dispatching
+
+---
+
+### Phase 15 — Real-Time Teamwork & Collaboration (`/teamwork`)
+
+#### Completed
+
+- Real-time collaborative shared session protocol (`teamworkConnect`, `teamworkDisconnect`)
+- Peer presence registry tracking connected collaborators, active files, and live `(x, y)` cursor coordinates
+- Viewport multi-cursor rendering displaying remote peer cursors with distinct ANSI color badges directly inside document rows
+- In-editor broadcast chat channel (`Alt+Shift+C`) with timestamps and sender attribution
+
+---
+
+### Phase 16 — Project Planning & Goal Management (`/plan`, `/goal`)
+
+#### Completed
+
+- Structured project goal model with unique IDs (`GOAL-01`), categories (Core, Feature, Bugfix, Perf, Security), and priority levels (Low, Med, High, Critical)
+- Cyclical status progression (`TODO` -> `IN_PROGRESS` -> `REVIEW` -> `DONE`) with progress bar calculations
+- Atomic persistence to `.claw/goals.conf` and real-time status bar summary metrics
+- Interactive Plan and Goal Dashboard modal (`Alt+Shift+P`) with category filtering (`Tab`), status cycling (`Space`), and progress adjustment (`+`/`-`)
+
+---
+
+### Phase 17 — Turbo Boost Performance Engine (`/boost`)
+
+#### Completed
+
+- Dirty-row bitmask skip cache (`dirtyBitmap`) eliminating redundant screen rendering on clean lines
+- Redundant ANSI sequence compactor eliminating duplicate adjacent color escape sequences
+- Pre-allocated 64KB aligned fast scratch memory arena (`boostArenaAlloc`) eliminating heap malloc calls during rendering
+- Performance Telemetry HUD (`Alt+Shift+T`) displaying real-time FPS, frame latency in microseconds, dirty rows skipped, and bytes compressed
+
+---
+
+### Phase 18 — Operating System Platform Convergence (ClawOS)
+
+#### Completed
+
+- Native hardware and kernel diagnostics discovering CPU cores, architecture (`x86_64`/`aarch64`), and system RAM metrics
+- Toolchain self-hosting verification confirming local compiler (`gcc`/`clang`), `make`, and `git` availability
+- Platform convergence integrating all 18 evolutionary subsystems into a unified developer OS foundation
+- ClawOS Platform Overview Dashboard modal (`Alt+Shift+O`)
+
+---
+
 ## Keymaps Reference
 
 ### Core Editing
@@ -2744,17 +2940,21 @@ Ctrl + B                    Git Blame Inspector View
 | `Ctrl+N` | `next_match` | Jump to next search match |
 | `Ctrl+P` | `prev_match` | Jump to previous search match |
 | `Alt+D` | `duplicate_line` | Duplicate current line |
-| `Shift+Up` | `move_line_up` | Move current line up |
-| `Shift+Down` | `move_line_down` | Move current line down |
-| `Alt+/` | `comment_line` | Toggle line comment (`//`) |
+| `Alt+Shift+Up` | `move_line_up` | Move current line up |
+| `Alt+Shift+Down` | `move_line_down` | Move current line down |
+| `Shift+Arrows` / `Shift+Home` / `Shift+End` | — | Extend text selection (single-line and multi-line) |
+| `Ctrl+A` (in Editor) | — | Select all text in active buffer |
+| `Alt+/` | `comment_line` | Toggle line comment (`//` / `#` / `<!-- -->`) |
 | `Alt+J` | `join_lines` | Join current line with next line |
 | `Tab` | `indent` | Insert indentation or indent selected block |
 | `Shift+Tab` / `BackTab` | `unindent` | Unindent current line or selected block |
 | `Alt+]` | `goto_bracket` | Jump to matching delimiter bracket `()`, `[]`, `{}` |
 | `Ctrl+Left` | `word_left` | Navigate cursor one word to the left |
 | `Ctrl+Right` | `word_right` | Navigate cursor one word to the right |
-| `Home` | `home` | Jump to line start (first non-whitespace / column 0) |
+| `Home` | `home` | Jump to line start (column 0) |
 | `End` | `end` | Jump to end of current line |
+| `PageUp` / `PageDown` | `page_up` / `page_down` | Scroll cursor one viewport page up / down |
+| `Ctrl+Home` / `Ctrl+End` | `file_start` / `file_end` | Jump to beginning / end of file |
 
 ### Workspace & Navigation (Phase 5)
 
@@ -2834,38 +3034,53 @@ Ctrl + B                    Git Blame Inspector View
 | Keybinding | Action | Description |
 |------------|--------|-------------|
 | `Ctrl+Space` | `lsp_completion` | Trigger context-aware code completion popup |
-| `F12` / `Ctrl+]` | `lsp_definition` | Jump to definition of symbol under cursor |
+| `Ctrl+]` | `lsp_definition` | Jump to definition of symbol under cursor |
 | `Alt+K` | `lsp_hover` | Display hover documentation and type signature overlay |
-| `Shift+F12` | `lsp_references` | Find all references across open buffers and workspace |
+| `Alt+Shift+F` | `lsp_references` | Find all references across open buffers and workspace |
 | `Alt+Enter` | `lsp_code_action` | Open QuickFix and refactoring code actions modal |
-| `F8` | `lsp_diagnostics_next` | Jump to next LSP diagnostic error / warning |
-| `Shift+F8` | `lsp_diagnostics_prev` | Jump to previous LSP diagnostic error / warning |
+| `Alt+0` | `lsp_diagnostics` | Display active document diagnostics count |
 
 ### Debug Adapter Protocol (Phase 12)
 
 | Keybinding | Action | Description |
 |------------|--------|-------------|
-| `F9` | `dap_toggle_breakpoint` | Toggle breakpoint on current line with gutter indicator |
+| `F9` | `dap_breakpoint_toggle` | Toggle breakpoint on current line with gutter indicator |
 | `F5` | `dap_continue` | Start debugging or continue execution |
 | `F10` | `dap_step_over` | Step over current line / statement |
 | `F11` | `dap_step_into` | Step into function call |
 | `Shift+F11` | `dap_step_out` | Step out of current function scope |
 | `Shift+F5` | `dap_stop` | Stop active debug session and reset state |
-| `Alt+D` | `dap_dashboard` | Open Debugger Dashboard (threads, call stack, variables) |
+| `Alt+V` | `dap_dashboard` | Open Debugger Dashboard (threads, call stack, variables) |
 
 ### Remote VFS & Project Templates (Phase 12)
 
 | Keybinding | Action | Description |
 |------------|--------|-------------|
-| `Alt+R` | `remote_open` | Open remote file prompt (`claw://`, `sftp://`, `ssh://`) |
-| `Ctrl+Shift+N` | `template_new` | Open interactive Project Creation & Scaffolding Wizard |
+| `Ctrl+Shift+U` | `remote_open` | Open remote file prompt (`claw://`, `sftp://`, `ssh://`) |
+| `Alt+N` | `project_new` | Open interactive Project Creation & Scaffolding Wizard |
 
 ### Extension Marketplace & Ecosystem (Phase 13)
 
 | Keybinding | Action | Description |
 |------------|--------|-------------|
-| `Alt+P` | `marketplace_open` | Open Extension Marketplace browser modal |
-| `Alt+U` | `marketplace_update` | Check for extension updates across installed catalogue |
+| `Ctrl+Shift+M` | `marketplace` | Open Extension Marketplace browser modal |
+| `Alt+Shift+M` | `package_manager` | Open Package Manager view |
+
+### Swarm Intelligence & Teamwork (Phases 14 & 15)
+
+| Keybinding | Action | Description |
+|------------|--------|-------------|
+| `Alt+Shift+W` | `swarm_dashboard` | Open Swarm Intelligence Dashboard modal |
+| `Alt+Shift+C` | `teamwork_chat` | Open Teamwork Collaboration & Chat modal |
+
+### Planning, Performance & ClawOS (Phases 16–18)
+
+| Keybinding | Action | Description |
+|------------|--------|-------------|
+| `Alt+Shift+P` | `plan_dashboard` | Open Project Planning & Roadmap Goal Dashboard |
+| `Alt+Shift+B` | `boost_toggle` | Toggle Turbo Boost Engine on/off |
+| `Alt+Shift+T` | `boost_dashboard` | Open Turbo Boost Performance Telemetry HUD |
+| `Alt+Shift+O` | `os_info` | Open ClawOS Platform Convergence Dashboard |
 
 ---
 
@@ -2886,6 +3101,11 @@ Ctrl + B                    Git Blame Inspector View
 | Phase 11 | Intelligent IDE Services    | Complete    | LSP client, diagnostics, completion, hover, references     |
 | Phase 12 | Advanced Platform Services  | Complete    | DAP debugger, remote VFS, project templates & scaffolding  |
 | Phase 13 | Claw Ecosystem              | Complete    | Extension packaging, SHA-256 signatures, marketplace UI    |
+| Phase 14 | Swarm Intelligence          | Complete    | Autonomous multi-agent coordination, proposal diffs, voting |
+| Phase 15 | Real-Time Teamwork          | Complete    | Peer presence, multi-cursor viewport rendering, team chat   |
+| Phase 16 | Planning & Goals            | Complete    | Milestone tracking, cyclical status progression, metrics    |
+| Phase 17 | Turbo Boost Engine          | Complete    | Dirty-row cache bitmask, ANSI compression, scratch arena    |
+| Phase 18 | ClawOS Platform Convergence | Complete    | System diagnostics, toolchain self-hosting, ClawOS ready    |
 
 ---
 

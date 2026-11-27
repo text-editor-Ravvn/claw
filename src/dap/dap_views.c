@@ -10,6 +10,8 @@
 #include "buffer.h"
 #include "cursor.h"
 #include "buffer_manager.h"
+#include "input.h"
+#include "keymap.h"
 
 extern Buffer buffer;
 extern Cursor cursor;
@@ -61,7 +63,16 @@ void dapDashboardDraw(void)
     printf("\033[90m--------------------------------------------------------------------------------\033[0m\r\n");
 
     /* Section Tabs */
-    printf(" [1] Controls   [2] Call Stack   [3] Variables   [4] Breakpoints\r\n");
+    const char *tabs[4] = {"Controls", "Call Stack", "Variables", "Breakpoints"};
+    printf(" ");
+    for (int t = 0; t < 4; t++)
+    {
+        if (t == dapDashboard.selectedSection)
+            printf("\033[1;33m[%d] %s\033[0m   ", t + 1, tabs[t]);
+        else
+            printf("[%d] %s   ", t + 1, tabs[t]);
+    }
+    printf("\r\n");
     printf("\033[90m================================================================================\033[0m\r\n");
 
     /* Controls & Shortcuts */
@@ -159,7 +170,7 @@ void dapDashboardHandleKey(int key, int modifiers)
         return;
     }
 
-    if (key == 'c' || key == '5')
+    if (key == 'c' || key == '5' || (key == KEY_F5 && !(modifiers & MOD_SHIFT)))
     {
         if (dapGetState() == DAP_STATE_STOPPED)
             dapStartSession(currentFile, NULL);
@@ -168,25 +179,25 @@ void dapDashboardHandleKey(int key, int modifiers)
         return;
     }
 
-    if (key == 'n' || key == '0')
+    if (key == 'n' || key == '0' || key == KEY_F10)
     {
         dapStepOver();
         return;
     }
 
-    if (key == 's' || key == '1')
+    if ((key == 's' || key == '1') || (key == KEY_F11 && !(modifiers & MOD_SHIFT)))
     {
         dapStepInto();
         return;
     }
 
-    if (key == 'o')
+    if (key == 'o' || (key == KEY_F11 && (modifiers & MOD_SHIFT)))
     {
         dapStepOut();
         return;
     }
 
-    if (key == 'p' || key == '6')
+    if (key == 'p' || key == '6' || key == KEY_F6)
     {
         dapPause();
         return;
@@ -198,15 +209,15 @@ void dapDashboardHandleKey(int key, int modifiers)
         return;
     }
 
-    if (key == 'x')
+    if (key == 'x' || (key == KEY_F5 && (modifiers & MOD_SHIFT)))
     {
         dapStopSession();
         return;
     }
 
-    if (key == 'b')
+    if (key == 'b' || key == KEY_F9)
     {
-        if (currentFile && cursor.y >= 0)
+        if (currentFile && cursor.y >= 0 && cursor.y < buffer.numRows)
             dapToggleBreakpoint(currentFile, cursor.y + 1);
         return;
     }

@@ -5,6 +5,16 @@
 #include <dirent.h>
 #include <sys/stat.h>
 
+#ifndef S_ISDIR
+#ifdef _S_IFDIR
+#define S_ISDIR(mode) (((mode) & _S_IFDIR) == _S_IFDIR)
+#elif defined(S_IFDIR)
+#define S_ISDIR(mode) (((mode) & S_IFMT) == S_IFDIR)
+#else
+#define S_ISDIR(mode) (((mode) & 0040000) == 0040000)
+#endif
+#endif
+
 #include "explorer.h"
 #include "workspace.h"
 #include "fileio.h"
@@ -37,6 +47,19 @@ void explorerRefresh(void)
     if (!dir)
         return;
 
+    size_t cap = 64;
+    size_t total = 0;
+    ExplorerEntry *temp = malloc(cap * sizeof(ExplorerEntry));
+    if (!temp)
+    {
+        closedir(dir);
+        return;
+    }
+
+    size_t dirLen = strlen(explorerState.currentDir);
+    int hasTrailingSep = (dirLen > 0 && (explorerState.currentDir[dirLen - 1] == '/' ||
+                                         explorerState.currentDir[dirLen - 1] == '\\'));
+
     struct dirent *d;
     while ((d = readdir(dir)) != NULL)
     {
@@ -48,12 +71,22 @@ void explorerRefresh(void)
         if (strcmp(d->d_name, ".git") == 0)
             continue;
 
-        if (explorerState.count >= EXPLORER_MAX_ENTRIES)
-            break;
+        if (total >= cap)
+        {
+            if (cap > (size_t)-1 / 2 / sizeof(ExplorerEntry))
+                break;
+            size_t newCap = cap * 2;
+            ExplorerEntry *grown = realloc(temp, newCap * sizeof(ExplorerEntry));
+            if (!grown)
+                break;
+            temp = grown;
+            cap = newCap;
+        }
 
-        ExplorerEntry *entry = &explorerState.entries[explorerState.count];
+        ExplorerEntry *entry = &temp[total];
         snprintf(entry->name, sizeof(entry->name), "%s", d->d_name);
-        snprintf(entry->fullPath, sizeof(entry->fullPath), "%.1500s/%s",
+        snprintf(entry->fullPath, sizeof(entry->fullPath),
+                 hasTrailingSep ? "%s%s" : "%s/%s",
                  explorerState.currentDir, d->d_name);
 
         struct stat st;
@@ -72,16 +105,24 @@ void explorerRefresh(void)
             entry->sizeBytes = 0;
         }
 
-        explorerState.count++;
+        total++;
     }
 
     closedir(dir);
 
-    /* Sort entries: directories first, then alphabetical */
-    if (explorerState.count > 1)
+    /* Sort all entries before truncating to EXPLORER_MAX_ENTRIES */
+    if (total > 1)
     {
-        qsort(explorerState.entries, explorerState.count, sizeof(ExplorerEntry), entryCompare);
+        qsort(temp, total, sizeof(ExplorerEntry), entryCompare);
     }
+
+    size_t copyCount = total < EXPLORER_MAX_ENTRIES ? total : EXPLORER_MAX_ENTRIES;
+    if (copyCount > 0)
+    {
+        memcpy(explorerState.entries, temp, copyCount * sizeof(ExplorerEntry));
+    }
+    explorerState.count = (int)copyCount;
+    free(temp);
 
     if (explorerState.selectedIndex >= explorerState.count)
     {
@@ -95,17 +136,27 @@ void explorerOpen(const char *dirPath)
     explorerState.selectedIndex = 0;
     explorerState.scrollOffset = 0;
 
+    int validDir = 0;
     if (dirPath && strlen(dirPath) > 0)
     {
-        snprintf(explorerState.currentDir, sizeof(explorerState.currentDir), "%s", dirPath);
+        struct stat st;
+        if (stat(dirPath, &st) == 0 && S_ISDIR(st.st_mode))
+        {
+            snprintf(explorerState.currentDir, sizeof(explorerState.currentDir), "%s", dirPath);
+            validDir = 1;
+        }
     }
-    else if (workspaceIsActive())
+
+    if (!validDir)
     {
-        snprintf(explorerState.currentDir, sizeof(explorerState.currentDir), "%s", workspaceGetRoot());
-    }
-    else
-    {
-        snprintf(explorerState.currentDir, sizeof(explorerState.currentDir), ".");
+        if (workspaceIsActive())
+        {
+            snprintf(explorerState.currentDir, sizeof(explorerState.currentDir), "%s", workspaceGetRoot());
+        }
+        else
+        {
+            snprintf(explorerState.currentDir, sizeof(explorerState.currentDir), ".");
+        }
     }
 
     explorerRefresh();
@@ -170,24 +221,60 @@ int explorerEnter(void)
 
 void explorerGoUp(void)
 {
-    char *slash = strrchr(explorerState.currentDir, '/');
-    char *backslash = strrchr(explorerState.currentDir, '\\');
-    char *lastSep = (slash > backslash) ? slash : backslash;
-
-    if (lastSep && lastSep != explorerState.currentDir)
+    size_t len = strlen(explorerState.currentDir);
+    while (len > 1 && (explorerState.currentDir[len - 1] == '/' ||
+                       explorerState.currentDir[len - 1] == '\\'))
     {
-        *lastSep = '\0';
-        explorerState.selectedIndex = 0;
-        explorerState.scrollOffset = 0;
-        explorerRefresh();
+        if (len == 3 && explorerState.currentDir[1] == ':')
+            break;
+        explorerState.currentDir[--len] = '\0';
     }
-    else if (!lastSep && strcmp(explorerState.currentDir, ".") == 0)
+
+    if (strcmp(explorerState.currentDir, "/") == 0 ||
+        (len == 3 && explorerState.currentDir[1] == ':' &&
+         (explorerState.currentDir[2] == '\\' || explorerState.currentDir[2] == '/')))
+    {
+        return;
+    }
+
+    if (strcmp(explorerState.currentDir, ".") == 0)
     {
         snprintf(explorerState.currentDir, sizeof(explorerState.currentDir), "..");
-        explorerState.selectedIndex = 0;
-        explorerState.scrollOffset = 0;
-        explorerRefresh();
     }
+    else if (strcmp(explorerState.currentDir, "..") == 0 ||
+             (len >= 3 && (strcmp(explorerState.currentDir + len - 3, "/..") == 0 ||
+                           strcmp(explorerState.currentDir + len - 3, "\\..") == 0)))
+    {
+        snprintf(explorerState.currentDir + len,
+                 sizeof(explorerState.currentDir) - len, "/..");
+    }
+    else
+    {
+        char *slash = strrchr(explorerState.currentDir, '/');
+        char *backslash = strrchr(explorerState.currentDir, '\\');
+        char *lastSep = (slash > backslash) ? slash : backslash;
+
+        if (!lastSep)
+        {
+            snprintf(explorerState.currentDir, sizeof(explorerState.currentDir), ".");
+        }
+        else if (lastSep == explorerState.currentDir)
+        {
+            explorerState.currentDir[1] = '\0';
+        }
+        else if (lastSep == explorerState.currentDir + 2 && explorerState.currentDir[1] == ':')
+        {
+            explorerState.currentDir[3] = '\0';
+        }
+        else
+        {
+            *lastSep = '\0';
+        }
+    }
+
+    explorerState.selectedIndex = 0;
+    explorerState.scrollOffset = 0;
+    explorerRefresh();
 }
 
 const char *explorerGetSelectedPath(void)

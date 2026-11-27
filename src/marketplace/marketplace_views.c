@@ -15,7 +15,8 @@ static const char *categories[MARKETPLACE_CATEGORIES_COUNT] = {
 
 void marketplaceOpen(void)
 {
-    marketplaceInit();
+    if (marketplacePackageCount() == 0)
+        marketplaceInit();
     marketplaceUI.active = 1;
     marketplaceUI.currentTab = 0;
     marketplaceUI.selectedCategoryIndex = 0;

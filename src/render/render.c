@@ -1,5 +1,7 @@
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
+#include <time.h>
 
 #include "render.h"
 #include "buffer.h"
@@ -29,6 +31,11 @@
 #include "remote.h"
 #include "templates.h"
 #include "marketplace.h"
+#include "swarm.h"
+#include "teamwork.h"
+#include "plan.h"
+#include "boost.h"
+#include "os.h"
 
 extern Buffer buffer;
 extern Cursor cursor;
@@ -54,60 +61,126 @@ void dismissWelcomeSplash(void)
     renderForceClear();
 }
 
+static int visibleLength(const char *s)
+{
+    int len = 0;
+    int inEscape = 0;
+    while (*s)
+    {
+        if (*s == '\033')
+        {
+            inEscape = 1;
+            s++;
+            continue;
+        }
+        if (inEscape)
+        {
+            if ((*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z') || *s == '~')
+                inEscape = 0;
+            s++;
+            continue;
+        }
+        /* Skip UTF-8 continuation bytes (0x80 to 0xBF) */
+        if (((unsigned char)*s & 0xC0) != 0x80)
+            len++;
+        s++;
+    }
+    return len;
+}
+
 static void drawWelcomeSplash(void)
 {
+    static const char *fallbackLines[] = {
+        "                                   \033[38;2;225;225;228m.c\033[38;2;224;225;228mlcc\033[38;2;225;225;228mclc.\033[0m                    ",
+        "                                \033[38;2;224;225;228mcll\033[38;2;225;225;228mlc\033[38;2;224;225;228mcll\033[38;2;225;225;228ml\033[38;2;224;225;228ml\033[38;2;225;225;228mla\033[38;2;224;225;228m.\033[0m                   ",
+        "                             \033[38;2;225;225;228m.la.ac\033[38;2;223;225;228mc\033[38;2;224;225;228ma\033[38;2;225;225;228mca\033[38;2;224;225;228ml\033[0m      \033[38;2;224;225;228m.\033[38;2;225;225;228mcccc\033[38;2;224;225;228mcl\033[38;2;225;225;228ml\033[38;2;224;225;228ml\033[38;2;225;225;228mcll\033[38;2;224;225;228mc\033[0m     ",
+        "                           \033[38;2;224;225;228m.ll\033[38;2;225;225;228mcc\033[0m \033[38;2;223;225;228m.\033[38;2;224;225;228m...l\033[38;2;225;225;228maclc\033[38;2;224;225;228mcl\033[38;2;225;225;228mllla\033[38;2;224;225;228mal\033[38;2;225;225;228mccc\033[38;2;224;225;228mc\033[38;2;225;225;228mlll\033[38;2;224;225;228m.\033[38;2;225;225;228mc\033[38;2;224;225;228ma\033[38;2;225;225;228mc\033[0m   ",
+        "                       \033[38;2;225;225;228m.\033[38;2;224;225;228mclal\033[38;2;225;225;228ml\033[38;2;224;225;228mc\033[38;2;225;225;228m.cc\033[38;2;224;225;228maaa\033[38;2;225;225;228mla\033[38;2;224;225;228ml\033[38;2;225;225;228mcca..\033[38;2;224;225;228mac\033[38;2;225;225;228mcl\033[38;2;224;225;228maaalc.\033[0m \033[38;2;224;225;228m.\033[38;2;225;225;228mc\033[38;2;224;225;228maal\033[38;2;225;225;228ml\033[0m   ",
+        "         \033[38;2;225;225;228m.c\033[38;2;224;225;228mc\033[38;2;225;225;228mll\033[38;2;224;225;228ml\033[38;2;225;225;228ml\033[38;2;224;225;228mllllaalcc..c\033[38;2;225;225;228mc\033[38;2;224;225;228ml\033[38;2;225;225;228ma\033[38;2;224;225;228ma\033[38;2;225;225;228m.\033[38;2;224;225;228mcc\033[0m \033[38;2;225;225;228m.ca\033[38;2;224;225;228ml\033[38;2;225;225;228mlaa\033[38;2;224;225;228maaa\033[38;2;225;225;228maac.\033[0m        \033[38;2;225;225;228mlc\033[0m    ",
+        "           \033[38;2;225;225;228m.cl\033[38;2;224;225;228mcc.\033[0m  \033[38;2;224;225;228mc\033[38;2;225;225;228mc...\033[0m  \033[38;2;225;225;228mc\033[38;2;224;225;228mal\033[0m  \033[38;2;225;225;228m.\033[0m \033[38;2;225;225;228mcl\033[38;2;224;225;228mal\033[38;2;225;225;228mlal\033[38;2;224;225;228mc\033[38;2;225;225;228mcca\033[38;2;224;225;228maa\033[38;2;225;225;228ma\033[38;2;224;225;228ma\033[38;2;225;225;228ma\033[38;2;224;225;228mal\033[38;2;225;225;228m.\033[0m            ",
+        "   \033[38;2;225;225;228m...\033[38;2;224;225;228mc.cll\033[38;2;225;225;228mlll\033[38;2;224;225;228mlaaaalaa\033[38;2;225;225;228mal\033[38;2;224;225;228m.\033[0m \033[38;2;225;225;228mc\033[38;2;224;225;228ma\033[38;2;225;225;228m.\033[0m \033[38;2;224;225;228m.\033[38;2;225;225;228mal\033[38;2;224;225;228macaall\033[38;2;225;225;228mla\033[38;2;224;225;228mll\033[38;2;225;225;228ma\033[38;2;223;225;228ma\033[38;2;224;225;228mlaa\033[38;2;225;225;228mc\033[0m \033[38;2;225;225;228mca\033[38;2;224;225;228ml\033[0m           ",
+        "                    \033[38;2;225;225;228mc\033[38;2;224;225;228ma\033[38;2;225;225;228ml.\033[0m  \033[38;2;225;225;228ma\033[38;2;224;225;228maa\033[38;2;225;225;228ma\033[38;2;224;225;228ma\033[38;2;225;225;228mc\033[38;2;224;225;228mc\033[38;2;225;225;228mcc\033[0m        \033[38;2;224;225;228m.la\033[38;2;225;225;228ma\033[38;2;224;225;228ma\033[38;2;225;225;228m..la\033[38;2;224;225;228mc\033[0m           ",
+        "                   \033[38;2;224;225;228mc\033[38;2;225;225;228macccl\033[38;2;224;225;228mc\033[38;2;223;225;228m.\033[38;2;224;225;228mcaa\033[38;2;225;225;228mc\033[0m           \033[38;2;225;225;228m.\033[38;2;224;225;228mcll\033[38;2;225;225;228mllc\033[38;2;224;225;228ml\033[38;2;223;225;228m.\033[0m             ",
+        "                   \033[38;2;225;225;228mla\033[38;2;224;225;228ma\033[38;2;225;225;228mac.calc\033[38;2;224;225;228mal\033[0m \033[38;2;225;225;228mlaa\033[0m                             ",
+        "                    \033[38;2;225;225;228m.\033[38;2;224;225;228mc\033[38;2;225;225;228mla\033[38;2;224;225;228mal\033[38;2;225;225;228mcll\033[38;2;224;225;228ma\033[38;2;225;225;228mll\033[38;2;224;225;228mlac\033[0m                             ",
+        "               \033[1;38;2;133;193;241m.\033[1;38;2;145;197;239m.\033[1;38;2;141;195;240m.\033[1;38;2;135;193;241m.\033[1;38;2;137;194;240m.\033[0m   \033[1;38;2;141;195;240m.\033[1;38;2;151;199;238m.\033[38;2;219;223;229m.\033[38;2;225;225;228m.......\033[0m \033[1;38;2;131;192;241m.\033[1;38;2;130;192;241m.\033[1;38;2;134;193;241m.\033[0m     \033[1;38;2;131;192;241m.\033[1;38;2;140;195;240m.\033[0m  \033[1;38;2;145;197;239m.\033[1;38;2;141;196;240m.\033[0m \033[1;38;2;145;197;239m.\033[1;38;2;124;189;242m.\033[0m             ",
+        "             \033[1;38;2;122;189;243mC\033[1;38;2;119;188;243mC\033[1;38;2;135;193;241mC\033[1;38;2;138;194;240mC\033[1;38;2;126;190;242mC\033[1;38;2;125;190;242mC\033[1;38;2;129;191;242m.\033[0m   \033[1;38;2;133;193;241mL\033[1;38;2;130;192;241mL\033[38;2;155;200;238m.\033[0m      \033[1;38;2;135;193;241m.\033[1;38;2;115;186;244mAA\033[1;38;2;114;186;244mA\033[1;38;2;115;186;243mA\033[1;38;2;118;187;243mA\033[1;38;2;112;185;244mA\033[0m   \033[1;38;2;120;188;243mW\033[1;38;2;122;189;243mW.\033[1;38;2;120;188;243mW\033[1;38;2;116;187;243mW\033[1;38;2;126;190;242mW\033[1;38;2;142;196;240m.\033[1;38;2;118;187;243mW\033[1;38;2;117;187;243mW\033[0m             ",
+        "             \033[1;38;2;124;189;242mC\033[1;38;2;118;187;243mC\033[1;38;2;125;190;242mC\033[1;38;2;135;194;241m.\033[1;38;2;122;189;243m.\033[1;38;2;129;191;242m.\033[1;38;2;124;189;242m.\033[0m   \033[1;38;2;122;189;243mL\033[1;38;2;123;189;242mL\033[1;38;2;144;197;239mL\033[1;38;2;141;196;240m.\033[1;38;2;130;192;241m.\033[38;2;151;199;238m.\033[0m   \033[1;38;2;108;184;245mA\033[1;38;2;111;185;244mA\033[1;38;2;122;189;242mA\033[1;38;2;116;187;243mA\033[1;38;2;117;187;243mA\033[1;38;2;115;186;244mA\033[1;38;2;114;186;244mA\033[1;38;2;119;188;243mA\033[0m  \033[1;38;2;137;194;240m.\033[1;38;2;119;188;243mW\033[1;38;2;117;187;243mWW\033[1;38;2;123;189;242mW\033[1;38;2;113;185;244mW\033[1;38;2;118;187;243mWW\033[1;38;2;138;195;240m.\033[0m             ",
+        "              \033[1;38;2;135;193;241m.\033[1;38;2;123;189;242mC\033[1;38;2;132;192;241mC\033[1;38;2;126;190;242mC\033[1;38;2;129;191;242mC\033[1;38;2;131;192;241m.\033[0m   \033[1;38;2;131;192;241m.\033[1;38;2;130;192;241mL\033[1;38;2;137;194;240mL\033[1;38;2;141;195;240mL\033[1;38;2;134;193;241mL\033[1;38;2;136;194;240mL\033[0m  \033[1;38;2;134;193;241m.\033[1;38;2;111;185;244mA\033[1;38;2;108;184;244mA\033[0m    \033[1;38;2;116;187;243mA\033[1;38;2;124;189;242mA\033[0m   \033[1;38;2;132;192;241m.\033[1;38;2;120;188;243mW\033[0m   \033[1;38;2;121;188;243mW\033[1;38;2;128;191;242m.\033[0m              ",
+        "",
+        "\033[1;38;2;0;225;255m        Terminal-First Lightweight IDE & Text Editor        \033[0m"
+    };
+
+    char *fileLines[128];
+    int lineCount = 0;
     FILE *image = fopen("assets/claw-splash.ansi", "r");
     if (image == NULL)
         image = fopen("../assets/claw-splash.ansi", "r");
 
-    if (image == NULL)
+    if (image)
     {
-        printf("\033[2J\033[H");
-        printf("Unable to load assets/claw-splash.ansi\n");
-        printf("Press Space to continue.\n");
-        return;
+        char *line = NULL;
+        size_t capacity = 0;
+        ssize_t length;
+        while ((length = getline(&line, &capacity, image)) != -1 && lineCount < 128)
+        {
+            while (length > 0 && (line[length - 1] == '\n' || line[length - 1] == '\r'))
+                line[--length] = '\0';
+            fileLines[lineCount++] = strdup(line);
+        }
+        free(line);
+        fclose(image);
     }
 
-    const int imageWidth = 100;
-    const int totalSplashRows = 40;
+    const char **linesToDraw = (lineCount > 0) ? (const char **)fileLines : fallbackLines;
+    int totalLines = (lineCount > 0) ? lineCount : (int)(sizeof(fallbackLines) / sizeof(fallbackLines[0]));
+
+    int maxWidth = 0;
+    for (int i = 0; i < totalLines; i++)
+    {
+        int w = visibleLength(linesToDraw[i]);
+        if (w > maxWidth)
+            maxWidth = w;
+    }
+    if (maxWidth < 1) maxWidth = 64;
+
+    int maxImageRows = viewport.screenRows > 3 ? viewport.screenRows - 3 : 1;
+    int linesToDisplay = totalLines;
+    if (linesToDisplay > maxImageRows)
+        linesToDisplay = maxImageRows;
 
     int startRow = 1;
-    if (viewport.screenRows > totalSplashRows + 2)
-        startRow = (viewport.screenRows - (totalSplashRows + 2)) / 2 + 1;
+    if (viewport.screenRows > linesToDisplay + 2)
+        startRow = (viewport.screenRows - (linesToDisplay + 2)) / 2 + 1;
+
+    /* Disable auto-wrap during splash render and clear screen cleanly */
+    printf("\033[?7l\033[2J\033[H");
 
     int row = startRow;
-    char *line = NULL;
-    size_t capacity = 0;
-    ssize_t length;
-
-    /* Disable auto-wrap during splash render to prevent distortion on narrow terminals */
-    printf("\033[?7l\033[2J");
-
-    /* Leave at least one row at the bottom for the continue prompt */
-    int maxImageRows = viewport.screenRows > 2 ? viewport.screenRows - 2 : 1;
-
-    while ((length = getline(&line, &capacity, image)) != -1) {
-        if (row >= maxImageRows)
-            break;
-
-        while (length > 0 &&
-               (line[length - 1] == '\n' ||
-                line[length - 1] == '\r')) {
-            line[--length] = '\0';
+    for (int i = 0; i < linesToDisplay; i++)
+    {
+        int srcIdx = i;
+        if (linesToDisplay < totalLines)
+        {
+            if (linesToDisplay == 1)
+                srcIdx = totalLines - 1;
+            else
+                srcIdx = (i * (totalLines - 1)) / (linesToDisplay - 1);
         }
-
-        int col = (viewport.screenCols - imageWidth) / 2 + 1;
-        if (col < 1)
-            col = 1;
-
-        printf("\033[%d;%dH%s\033[0m", row++, col, line);
+        int visLen = visibleLength(linesToDraw[srcIdx]);
+        int col = (viewport.screenCols - visLen) / 2 + 1;
+        if (col < 1) col = 1;
+        printf("\033[%d;%dH%s\033[0m", row++, col, linesToDraw[srcIdx]);
     }
 
     /* Restore terminal auto-wrap mode */
     printf("\033[?7h");
 
-    free(line);
-    fclose(image);
+    if (lineCount > 0)
+    {
+        for (int i = 0; i < lineCount; i++)
+            free(fileLines[i]);
+    }
 
     const char *prompt = "PRESS SPACE OR ENTER TO CONTINUE";
     int promptRow = row + 1;
@@ -141,6 +214,7 @@ static void drawSymbolNavigator(void)
 
     int maxDisplay = rows - 6;
     if (maxDisplay < 1) maxDisplay = 1;
+    int maxCols = viewport.screenCols > 0 ? viewport.screenCols : 80;
 
     int start = 0;
     if (symbolState.selectedIndex >= maxDisplay)
@@ -161,11 +235,13 @@ static void drawSymbolNavigator(void)
         if (isSelected)
             printf("\033[7m");
 
-        printf(" [%-6s] %-24.24s %s:%d\033[0m\r\n",
-               symbolKindToString(sym->kind),
-               sym->name,
-               sym->file,
-               sym->line);
+        char lineBuf[1200];
+        snprintf(lineBuf, sizeof(lineBuf), " [%-6s] %-24.24s %s:%d",
+                 symbolKindToString(sym->kind),
+                 sym->name,
+                 sym->file,
+                 sym->line);
+        printf("%.*s\033[0m\r\n", maxCols, lineBuf);
     }
 
     printf("\033[%d;1H\033[90m[Enter] Jump  [Up/Down] Select  [Esc] Cancel  (%d matches)\033[0m",
@@ -175,8 +251,20 @@ static void drawSymbolNavigator(void)
 
 static void drawTerminalPanel(int startRow, int numRows)
 {
-    printf("\033[%d;1H\033[1;34m─── Terminal: %s (Ctrl+` or Esc to close) ───\033[0m\033[K\r\n",
-           startRow, integratedTerminal.workingDir);
+    int maxRow = viewport.screenRows - (layoutState.showStatusBar ? 2 : 1);
+    if (startRow > maxRow)
+        return;
+    if (startRow + numRows - 1 > maxRow)
+        numRows = maxRow - startRow + 1;
+    if (numRows < 2)
+        numRows = 2;
+
+    int maxCols = viewport.screenCols > 0 ? viewport.screenCols : 80;
+    char hdr[1152];
+    snprintf(hdr, sizeof(hdr), "─── Terminal: %s (Ctrl+` or Esc to close) ───",
+             integratedTerminal.workingDir);
+    printf("\033[%d;1H\033[1;34m%.*s\033[0m\033[K\r\n",
+           startRow, maxCols, hdr);
 
     int textRows = numRows - 2;
     if (textRows < 1) textRows = 1;
@@ -190,13 +278,16 @@ static void drawTerminalPanel(int startRow, int numRows)
         printf("\033[%d;1H\033[K", startRow + 1 + i);
         if (lIdx >= 0 && lIdx < integratedTerminal.lineCount)
         {
-            printf("%s", integratedTerminal.lines[lIdx]);
+            printf("%.*s", maxCols, integratedTerminal.lines[lIdx]);
         }
     }
 
     int promptRow = startRow + numRows - 1;
-    printf("\033[%d;1H\033[K\033[1;32mclaw:~$ \033[0m%s",
-           promptRow, integratedTerminal.currentCommand);
+    if (promptRow <= maxRow)
+    {
+        printf("\033[%d;1H\033[K\033[1;32mclaw:~$ \033[0m%.*s",
+               promptRow, maxCols > 9 ? maxCols - 9 : 0, integratedTerminal.currentCommand);
+    }
 }
 
 static void drawProjectOutput(void)
@@ -328,14 +419,14 @@ static void drawWelcomeShortcuts(void)
             "Ctrl+S  Save",
             "Ctrl+F  Search",
             "Ctrl+R  Replace",
-            "Ctrl+A  Replace All",
+            "Ctrl+A  Select All",
             "Ctrl+Z  Undo",
             "Ctrl+Y  Redo",
             "Ctrl+N  Next Match",
             "Ctrl+P  Previous Match",
             "Ctrl+X  Quit",
-            "",
-            ""
+            "Alt+Shift+B Turbo Boost",
+            "Alt+Shift+W AI Swarm"
         },
         {
             "GIT & NAVIGATION",
@@ -362,22 +453,29 @@ static void drawWelcomeShortcuts(void)
             "Alt+M   Plugin Manager",
             "Alt+I   Plugin Info",
             "Ctrl+E  Plugin Log",
-            "Ctrl+W  Plugin Help",
-            ""
+            "Ctrl+W  Close Buffer",
+            "Alt+Shift+P Plan & Goals"
         }
     };
 
-    const int columnWidth = 36;
-    const int totalWidth = columnWidth * 3;
+    int columnWidth = 25;
+    if (viewport.screenCols >= 110)
+        columnWidth = 34;
+    else if (viewport.screenCols >= 80)
+        columnWidth = 25;
+    else
+        columnWidth = (viewport.screenCols > 6) ? (viewport.screenCols - 2) / 3 : 2;
+
+    int totalWidth = columnWidth * 3;
 
     int startCol = (viewport.screenCols - totalWidth) / 2 + 1;
-    int startRow = (viewport.screenRows - 12) / 2;
+    int startRow = (viewport.screenRows - 13) / 2;
 
     if (startCol < 1)
         startCol = 1;
 
-    if (startRow < 1)
-        startRow = 1;
+    if (startRow < 3)
+        startRow = 3;
 
     /* Avoid drawing the welcome content over the status area. */
     int maxRow = viewport.screenRows - 2;
@@ -385,12 +483,28 @@ static void drawWelcomeShortcuts(void)
     if (maxRow < 1)
         return;
 
+    /* Header banner */
+    if (startRow >= 3)
+    {
+        const char *title = "=== CLAW EDITOR & IDE (v2.1) ===";
+        const char *subtitle = "Terminal-First Lightweight Workspace";
+        int tCol = (viewport.screenCols - (int)strlen(title)) / 2 + 1;
+        int sCol = (viewport.screenCols - (int)strlen(subtitle)) / 2 + 1;
+        if (tCol < 1) tCol = 1;
+        if (sCol < 1) sCol = 1;
+        printf("\033[%d;1H\033[K\033[%d;%dH\033[1;36m%s\033[0m", startRow - 2, startRow - 2, tCol, title);
+        printf("\033[%d;1H\033[K\033[%d;%dH\033[90m%s\033[0m", startRow - 1, startRow - 1, sCol, subtitle);
+    }
+
     for (int r = 0; r < 12; r++)
     {
         int screenRow = startRow + r;
 
         if (screenRow > maxRow)
             break;
+
+        /* Clear the row once cleanly across the screen */
+        printf("\033[%d;1H\033[K", screenRow);
 
         for (int c = 0; c < 3; c++)
         {
@@ -400,9 +514,7 @@ static void drawWelcomeShortcuts(void)
                 continue;
 
             int screenCol = startCol + c * columnWidth;
-
-            /* Clear this column's line before redrawing it. */
-            printf("\033[%d;%dH\033[K", screenRow, screenCol);
+            printf("\033[%d;%dH", screenRow, screenCol);
 
             /* Keep headings highlighted and all text left-aligned. */
             if (r == 0)
@@ -410,6 +522,15 @@ static void drawWelcomeShortcuts(void)
             else
                 printf("%s", line);
         }
+    }
+
+    int footerRow = startRow + 12;
+    if (footerRow < maxRow)
+    {
+        const char *tip = "Start typing to create/edit text  |  Ctrl+S Save  |  Ctrl+X Exit";
+        int tipCol = (viewport.screenCols - (int)strlen(tip)) / 2 + 1;
+        if (tipCol < 1) tipCol = 1;
+        printf("\033[%d;1H\033[K\033[%d;%dH\033[90m%s\033[0m", footerRow, footerRow, tipCol, tip);
     }
 }
 
@@ -444,7 +565,116 @@ static int getPaneColOffset(int paneIdx)
     return splitLayout.panes[paneIdx].colOffset;
 }
 
-static void renderPaneTextRow(Buffer *doc, int fileRow, int colOffset, int textCols, int isActivePane, int padEnd)
+static int gutterWidthForDoc(const Buffer *doc, int paneWidth)
+{
+    if (!layoutState.showLineNumbers || paneWidth < 15)
+        return 0;
+
+    int n = (doc && doc->numRows > 0) ? doc->numRows : 1;
+    int digits = 1;
+    while (n >= 10)
+    {
+        n /= 10;
+        digits++;
+    }
+    if (digits < 2)
+        digits = 2;
+    return digits + 1;
+}
+
+static int utf8CharLen(const char *s, int remaining)
+{
+    if (remaining <= 0)
+        return 1;
+    unsigned char c = (unsigned char)s[0];
+    int len = 1;
+    if ((c & 0x80) == 0)
+        len = 1;
+    else if ((c & 0xE0) == 0xC0)
+        len = 2;
+    else if ((c & 0xF0) == 0xE0)
+        len = 3;
+    else if ((c & 0xF8) == 0xF0)
+        len = 4;
+    if (len > remaining)
+        len = remaining;
+    return len;
+}
+
+static void applyCharColor(const Row *row, int fileRow, int fileCol, int highlight,
+                           const TeamPeer *peer, int isActivePane, int *prevColor)
+{
+    if (highlight == 4)
+    {
+        if (*prevColor != 997 && peer)
+        {
+            printf("%s", teamworkPeerColorAnsi(peer->colorIndex));
+            *prevColor = 997;
+        }
+        return;
+    }
+    if (highlight == 3)
+    {
+        if (*prevColor != 999)
+        {
+            printf("\033[7m");
+            *prevColor = 999;
+        }
+        return;
+    }
+    if (highlight == 1)
+    {
+        if (*prevColor != HL_MATCH)
+        {
+            printf("%s", highlightColor(HL_MATCH));
+            *prevColor = HL_MATCH;
+        }
+        return;
+    }
+    if (highlight == 2)
+    {
+        if (*prevColor != 998)
+        {
+            printf("\033[30;46m");
+            *prevColor = 998;
+        }
+        return;
+    }
+
+    if (*prevColor == HL_MATCH || *prevColor == 998 || *prevColor == 999 || *prevColor == 997)
+    {
+        printf("\033[m");
+        *prevColor = HL_NORMAL;
+    }
+
+    if (isActivePane && bracketMatchY >= 0 &&
+        ((fileRow == bracketMatchY && fileCol == bracketMatchX) ||
+         (fileRow == cursor.y && fileCol == cursor.x)))
+    {
+        if (*prevColor != HL_BRACKET_MATCH)
+        {
+            printf("%s", highlightColor(HL_BRACKET_MATCH));
+            *prevColor = HL_BRACKET_MATCH;
+        }
+    }
+    else if (row->hl && fileCol < row->size && fileCol < row->hlSize)
+    {
+        int hlType = row->hl[fileCol];
+        if (hlType != *prevColor)
+        {
+            printf("%s", highlightColor(hlType));
+            *prevColor = hlType;
+        }
+    }
+    else if (*prevColor != HL_NORMAL)
+    {
+        printf("\033[m");
+        *prevColor = HL_NORMAL;
+    }
+}
+
+static void renderPaneTextRow(Buffer *doc, const char *filename, int fileRow, int colOffset,
+                              int textCols, int isActivePane, int padEnd)
 {
     if (textCols <= 0)
         return;
@@ -464,91 +694,85 @@ static void renderPaneTextRow(Buffer *doc, int fileRow, int colOffset, int textC
     if (!row->hl)
         highlightRow(row, fileRow);
 
-    int len = row->size - colOffset;
-    if (len < 0)
-        len = 0;
+    int tabStop = configTabWidth();
+    if (tabStop < 1)
+        tabStop = 4;
 
+    const char *peerFile = filename ? filename : "";
+    int visCol = 0;
     int printedCols = 0;
     int prevColor = -1;
-    for (int j = 0; j < len && printedCols < textCols; j++)
-    {
-        int fileCol = colOffset + j;
-        int highlight = 0;
 
-        if (isActivePane && searchState.matchCount > 0)
+    for (int fileCol = 0; fileCol < row->size && printedCols < textCols; )
+    {
+        char ch = row->chars[fileCol];
+        if (ch == '\r')
         {
-            int matchRow = searchState.matchRows[searchState.currentMatch];
-            int matchCol = searchState.matchCols[searchState.currentMatch];
-            if (fileRow == matchRow && matchRow >= 0 && matchRow < doc->numRows &&
-                matchCol >= 0 && searchState.length > 0 &&
-                matchCol + searchState.length <= doc->rows[matchRow].size &&
-                fileCol >= matchCol && fileCol < matchCol + searchState.length &&
-                strncmp(doc->rows[matchRow].chars + matchCol, searchState.query, (size_t)searchState.length) == 0)
+            fileCol++;
+            continue;
+        }
+
+        int seqLen = (ch == '\t') ? 1 : utf8CharLen(&row->chars[fileCol], row->size - fileCol);
+
+        int highlight = 0;
+        const TeamPeer *peer = teamworkGetPeerAt(peerFile, fileRow, fileCol);
+        if (peer)
+        {
+            highlight = 4;
+        }
+        else if (isActivePane && selectionContains(fileRow, fileCol))
+        {
+            highlight = 3;
+        }
+        else if (isActivePane && searchState.matchCount > 0 && searchState.length > 0)
+        {
+            int curRow = searchState.matchRows[searchState.currentMatch];
+            int curCol = searchState.matchCols[searchState.currentMatch];
+            if (fileRow == curRow && fileCol >= curCol && fileCol < curCol + searchState.length)
             {
                 highlight = 1;
             }
-        }
-
-        if (highlight)
-        {
-            if (prevColor != HL_MATCH)
+            else
             {
-                printf("%s", highlightColor(HL_MATCH));
-                prevColor = HL_MATCH;
+                for (int m = 0; m < searchState.matchCount; m++)
+                {
+                    if (searchState.matchRows[m] == fileRow &&
+                        fileCol >= searchState.matchCols[m] &&
+                        fileCol < searchState.matchCols[m] + searchState.length)
+                    {
+                        highlight = 2;
+                        break;
+                    }
+                }
             }
         }
-        else if (prevColor == HL_MATCH)
-        {
-            printf("\033[m");
-            prevColor = -1;
-        }
-        else if (isActivePane && bracketMatchY >= 0 &&
-                 ((fileRow == bracketMatchY && fileCol == bracketMatchX) ||
-                  (fileRow == cursor.y && fileCol == cursor.x)))
-        {
-            if (prevColor != HL_BRACKET_MATCH)
-            {
-                printf("%s", highlightColor(HL_BRACKET_MATCH));
-                prevColor = HL_BRACKET_MATCH;
-            }
-        }
-        else if (row->hl && fileCol < row->size && fileCol < row->hlSize)
-        {
-            int hlType = row->hl[fileCol];
-            if (hlType != prevColor)
-            {
-                printf("%s", highlightColor(hlType));
-                prevColor = hlType;
-            }
-        }
-        else
-        {
-            if (prevColor != HL_NORMAL)
-            {
-                printf("\033[m");
-                prevColor = HL_NORMAL;
-            }
-        }
-
-        char ch = row->chars[fileCol];
-        if (ch == '\r')
-            continue;
 
         if (ch == '\t')
         {
-            int tabStop = 4;
-            int tabSpaces = tabStop - (printedCols % tabStop);
-            if (printedCols + tabSpaces > textCols)
-                tabSpaces = textCols - printedCols;
-            for (int t = 0; t < tabSpaces; t++)
-                putchar(' ');
-            printedCols += tabSpaces;
+            int tabSpaces = tabStop - (visCol % tabStop);
+            for (int t = 0; t < tabSpaces && printedCols < textCols; t++)
+            {
+                if (visCol >= colOffset)
+                {
+                    applyCharColor(row, fileRow, fileCol, highlight, peer, isActivePane, &prevColor);
+                    putchar(' ');
+                    printedCols++;
+                }
+                visCol++;
+            }
         }
         else
         {
-            putchar(ch);
-            printedCols++;
+            if (visCol >= colOffset)
+            {
+                applyCharColor(row, fileRow, fileCol, highlight, peer, isActivePane, &prevColor);
+                fwrite(&row->chars[fileCol], 1, (size_t)seqLen, stdout);
+                printedCols++;
+            }
+            visCol++;
         }
+
+        fileCol += seqLen;
     }
 
     if (prevColor != HL_NORMAL && prevColor != -1)
@@ -567,8 +791,13 @@ static void renderPaneTextRow(Buffer *doc, int fileRow, int colOffset, int textC
 void refreshScreen(void)
 {
     printf("\033[?25l");
+    clock_t frameStart = 0;
+    if (boostIsEnabled())
+    {
+        frameStart = clock();
+    }
 
-        if (welcomeSplashIsActive())
+    if (welcomeSplashIsActive())
     {
         drawWelcomeSplash();
         printf("\033[?25l");
@@ -629,6 +858,51 @@ void refreshScreen(void)
     if (marketplaceIsActive())
     {
         marketplaceDraw();
+        printf("\033[?25l");
+        fflush(stdout);
+        return;
+    }
+
+    /* Phase 14 — Swarm Intelligence Modal */
+    if (swarmDashboardIsActive())
+    {
+        swarmDashboardDraw();
+        printf("\033[?25l");
+        fflush(stdout);
+        return;
+    }
+
+    /* Phase 15 — Teamwork Modal */
+    if (teamworkModalIsActive())
+    {
+        teamworkModalDraw();
+        printf("\033[?25h");
+        fflush(stdout);
+        return;
+    }
+
+    /* Phase 16 — Project Planning & Goals Modal */
+    if (planDashboardIsActive())
+    {
+        planDashboardDraw();
+        printf("\033[?25l");
+        fflush(stdout);
+        return;
+    }
+
+    /* Phase 17 — Turbo Boost HUD Modal */
+    if (boostDashboardIsActive())
+    {
+        boostDashboardDraw();
+        printf("\033[?25l");
+        fflush(stdout);
+        return;
+    }
+
+    /* Phase 18 — ClawOS System Diagnostics Modal */
+    if (osDashboardIsActive())
+    {
+        osDashboardDraw();
         printf("\033[?25l");
         fflush(stdout);
         return;
@@ -782,6 +1056,10 @@ if (lastRows != viewport.screenRows ||
 
     lastRows = viewport.screenRows;
     lastCols = viewport.screenCols;
+
+    if (splitIsActive())
+        splitUpdateDimensions(viewport.screenRows, viewport.screenCols);
+    scrollEditor();
 }
 else
 {
@@ -793,6 +1071,7 @@ else
          layoutState.showWelcome &&
          currentFile == NULL &&
          buffer.numRows == 1 &&
+         buffer.rows != NULL &&
          buffer.rows[0].size == 0);
 
     if (showWelcome)
@@ -839,7 +1118,8 @@ else
         textCols = 1;
 
     int termRows = terminalIsActive() ? integratedTerminal.height : 0;
-    int editRows = viewport.screenRows - 2 - termRows;
+    int bottomRows = layoutState.showStatusBar ? 2 : 1;
+    int editRows = viewport.screenRows - bottomRows - termRows;
     if (editRows < 1)
         editRows = 1;
 
@@ -851,16 +1131,22 @@ else
         if (splitIsActive() && splitGetMode() == SPLIT_VERTICAL)
         {
             int w0 = splitLayout.panes[0].width;
-            int g0 = (layoutState.showLineNumbers && w0 >= 15) ? viewport.gutterWidth : 0;
+            Buffer *doc0 = getPaneBuffer(0);
+            int g0 = gutterWidthForDoc(doc0, w0);
             int textCols0 = w0 - g0;
             int fileRow0 = getPaneRowOffset(0) + i;
-            Buffer *doc0 = getPaneBuffer(0);
+            FileBuffer *fb0 = bufferManagerGet(splitLayout.panes[0].bufferIndex);
+            const char *file0 = (splitLayout.activePane == 0) ? currentFile
+                                : (fb0 && fb0->filename[0] != '\0' ? fb0->filename : NULL);
 
             int w1 = splitLayout.panes[1].width;
-            int g1 = (layoutState.showLineNumbers && w1 >= 15) ? viewport.gutterWidth : 0;
+            Buffer *doc1 = getPaneBuffer(1);
+            int g1 = gutterWidthForDoc(doc1, w1);
             int textCols1 = w1 - g1;
             int fileRow1 = getPaneRowOffset(1) + i;
-            Buffer *doc1 = getPaneBuffer(1);
+            FileBuffer *fb1 = bufferManagerGet(splitLayout.panes[1].bufferIndex);
+            const char *file1 = (splitLayout.activePane == 1) ? currentFile
+                                : (fb1 && fb1->filename[0] != '\0' ? fb1->filename : NULL);
 
             printf("\033[K");
 
@@ -869,8 +1155,7 @@ else
             {
                 if (fileRow0 >= 0 && fileRow0 < doc0->numRows)
                 {
-                    FileBuffer *fb0 = bufferManagerGet(splitLayout.panes[0].bufferIndex);
-                    int showGit0 = (fb0 && fb0->filename[0] != '\0' && currentFile && strcmp(fb0->filename, currentFile) == 0);
+                    int showGit0 = (file0 && currentFile && strcmp(file0, currentFile) == 0);
                     int gitHl = showGit0 ? gitGutterGetLineStatus(fileRow0 + 1) : GIT_GUTTER_NONE;
                     if (bookmarkIsBookmarked(fileRow0))
                         printf("\033[1;33m%*d*\033[m", g0 - 1, fileRow0 + 1);
@@ -890,7 +1175,7 @@ else
             }
 
             /* Pane 0 Text (padded to textCols0) */
-            renderPaneTextRow(doc0, fileRow0, getPaneColOffset(0), textCols0, (splitLayout.activePane == 0), 1);
+            renderPaneTextRow(doc0, file0, fileRow0, getPaneColOffset(0), textCols0, (splitLayout.activePane == 0), 1);
 
             /* Vertical Divider */
             printf("\033[90m│\033[0m");
@@ -900,8 +1185,7 @@ else
             {
                 if (fileRow1 >= 0 && fileRow1 < doc1->numRows)
                 {
-                    FileBuffer *fb1 = bufferManagerGet(splitLayout.panes[1].bufferIndex);
-                    int showGit1 = (fb1 && fb1->filename[0] != '\0' && currentFile && strcmp(fb1->filename, currentFile) == 0);
+                    int showGit1 = (file1 && currentFile && strcmp(file1, currentFile) == 0);
                     int gitHl = showGit1 ? gitGutterGetLineStatus(fileRow1 + 1) : GIT_GUTTER_NONE;
                     if (bookmarkIsBookmarked(fileRow1))
                         printf("\033[1;33m%*d*\033[m", g1 - 1, fileRow1 + 1);
@@ -921,7 +1205,7 @@ else
             }
 
             /* Pane 1 Text */
-            renderPaneTextRow(doc1, fileRow1, getPaneColOffset(1), textCols1, (splitLayout.activePane == 1), 0);
+            renderPaneTextRow(doc1, file1, fileRow1, getPaneColOffset(1), textCols1, (splitLayout.activePane == 1), 0);
             printf("\r\n");
             continue;
         }
@@ -968,6 +1252,14 @@ else
         Buffer *curDoc = splitIsActive() ? getPaneBuffer(paneIdx) : &buffer;
         int colOff = splitIsActive() ? getPaneColOffset(paneIdx) : viewport.colOffset;
         int isActive = splitIsActive() ? (splitLayout.activePane == paneIdx) : 1;
+        FileBuffer *fbCur = splitIsActive() ? bufferManagerGet(splitLayout.panes[paneIdx].bufferIndex) : NULL;
+        const char *paneFile = (!splitIsActive() || isActive)
+                                   ? currentFile
+                                   : (fbCur && fbCur->filename[0] != '\0' ? fbCur->filename : NULL);
+        int paneGutter = splitIsActive() ? gutterWidthForDoc(curDoc, viewport.screenCols) : gutter;
+        int paneTextCols = splitIsActive() ? (viewport.screenCols - paneGutter) : textCols;
+        if (paneTextCols < 1)
+            paneTextCols = 1;
 
         printf("\033[K");
 
@@ -975,60 +1267,59 @@ else
             printf("%*s", leftPadding, "");
 
         /* Draw line number gutter */
-        if (gutter > 0)
+        if (paneGutter > 0)
         {
             if (fileRow >= 0 && fileRow < curDoc->numRows)
             {
-                FileBuffer *fbCur = splitIsActive() ? bufferManagerGet(splitLayout.panes[paneIdx].bufferIndex) : NULL;
-                int showGit = !splitIsActive() || (fbCur && fbCur->filename[0] != '\0' && currentFile && strcmp(fbCur->filename, currentFile) == 0);
+                int showGit = !splitIsActive() || (paneFile && currentFile && strcmp(paneFile, currentFile) == 0);
                 int gitHl = showGit ? gitGutterGetLineStatus(fileRow + 1) : GIT_GUTTER_NONE;
-                int dapHl = dapGutterStatus(currentFile, fileRow + 1);
-                int lspHl = lspGutterStatus(currentFile, fileRow + 1);
+                int dapHl = paneFile ? dapGutterStatus(paneFile, fileRow + 1) : DAP_GUTTER_NONE;
+                int lspHl = paneFile ? lspGutterStatus(paneFile, fileRow + 1) : 0;
 
                 if (dapHl == DAP_GUTTER_EXEC_POINT || dapHl == DAP_GUTTER_BREAK_AND_EXEC)
                 {
-                    printf("\033[1;33m%*d>\033[m", gutter - 1, fileRow + 1);
+                    printf("\033[1;33m%*d>\033[m", paneGutter - 1, fileRow + 1);
                 }
                 else if (dapHl == DAP_GUTTER_BREAKPOINT)
                 {
-                    printf("\033[1;31m%*dB\033[m", gutter - 1, fileRow + 1);
+                    printf("\033[1;31m%*dB\033[m", paneGutter - 1, fileRow + 1);
                 }
                 else if (lspHl == LSP_SEVERITY_ERROR)
                 {
-                    printf("\033[1;31m%*dE\033[m", gutter - 1, fileRow + 1);
+                    printf("\033[1;31m%*dE\033[m", paneGutter - 1, fileRow + 1);
                 }
                 else if (lspHl == LSP_SEVERITY_WARNING)
                 {
-                    printf("\033[1;33m%*dW\033[m", gutter - 1, fileRow + 1);
+                    printf("\033[1;33m%*dW\033[m", paneGutter - 1, fileRow + 1);
                 }
                 else if (bookmarkIsBookmarked(fileRow))
                 {
-                    printf("\033[1;33m%*d*\033[m", gutter - 1, fileRow + 1);
+                    printf("\033[1;33m%*d*\033[m", paneGutter - 1, fileRow + 1);
                 }
                 else if (gitHl == GIT_GUTTER_ADDED)
                 {
-                    printf("\033[1;32m%*d+\033[m", gutter - 1, fileRow + 1);
+                    printf("\033[1;32m%*d+\033[m", paneGutter - 1, fileRow + 1);
                 }
                 else if (gitHl == GIT_GUTTER_MODIFIED)
                 {
-                    printf("\033[1;33m%*d~\033[m", gutter - 1, fileRow + 1);
+                    printf("\033[1;33m%*d~\033[m", paneGutter - 1, fileRow + 1);
                 }
                 else if (gitHl == GIT_GUTTER_DELETED)
                 {
-                    printf("\033[1;31m%*d_\033[m", gutter - 1, fileRow + 1);
+                    printf("\033[1;31m%*d_\033[m", paneGutter - 1, fileRow + 1);
                 }
                 else
                 {
-                    printf("\033[90m%*d \033[m", gutter - 1, fileRow + 1);
+                    printf("\033[90m%*d \033[m", paneGutter - 1, fileRow + 1);
                 }
             }
             else
             {
-                printf("%*s", gutter, "");
+                printf("%*s", paneGutter, "");
             }
         }
 
-        renderPaneTextRow(curDoc, fileRow, colOff, textCols, isActive, 0);
+        renderPaneTextRow(curDoc, paneFile, fileRow, colOff, paneTextCols, isActive, 0);
         printf("\r\n");
     }
 
@@ -1037,12 +1328,11 @@ else
         drawTerminalPanel(editRows + 1, termRows);
     }
 
-    printf("\033[%d;1H\033[K", viewport.screenRows - 1);
-
     if (layoutState.showStatusBar)
+    {
+        printf("\033[%d;1H\033[K", viewport.screenRows - 1);
         drawStatusBar();
-    else
-        printf("\033[K");
+    }
 
     printf("\033[%d;1H\033[K", viewport.screenRows);
 
@@ -1131,13 +1421,18 @@ else
     }
     else
     {
+        int visX = (cursor.y >= 0 && cursor.y < buffer.numRows && buffer.rows)
+                       ? viewportVisualCol(&buffer.rows[cursor.y], cursor.x)
+                       : cursor.x;
         int screenRow = cursor.y - viewport.rowOffset + 1;
-        int screenCol = cursor.x - viewport.colOffset + gutter + leftPadding + 1;
+        int screenCol = visX - viewport.colOffset + gutter + leftPadding + 1;
 
         if (splitIsActive())
         {
             if (splitGetMode() == SPLIT_HORIZONTAL)
             {
+                int paneGutter = gutterWidthForDoc(&buffer, viewport.screenCols);
+                screenCol = visX - viewport.colOffset + paneGutter + 1;
                 if (splitLayout.activePane == 0)
                 {
                     screenRow = cursor.y - viewport.rowOffset + 1;
@@ -1155,12 +1450,12 @@ else
             }
             else if (splitGetMode() == SPLIT_VERTICAL)
             {
-                int g0 = (layoutState.showLineNumbers && splitLayout.panes[0].width >= 15) ? viewport.gutterWidth : 0;
-                int g1 = (layoutState.showLineNumbers && splitLayout.panes[1].width >= 15) ? viewport.gutterWidth : 0;
+                int g0 = gutterWidthForDoc(getPaneBuffer(0), splitLayout.panes[0].width);
+                int g1 = gutterWidthForDoc(getPaneBuffer(1), splitLayout.panes[1].width);
                 if (splitLayout.activePane == 0)
                 {
                     screenRow = cursor.y - viewport.rowOffset + 1;
-                    screenCol = cursor.x - viewport.colOffset + g0 + 1;
+                    screenCol = visX - viewport.colOffset + g0 + 1;
                     if (screenCol < g0 + 1)
                         screenCol = g0 + 1;
                     if (screenCol > splitLayout.panes[0].width)
@@ -1170,7 +1465,7 @@ else
                 {
                     screenRow = cursor.y - viewport.rowOffset + 1;
                     int minCol1 = splitLayout.panes[0].width + 1 + g1 + 1;
-                    screenCol = splitLayout.panes[0].width + 1 + g1 + (cursor.x - viewport.colOffset) + 1;
+                    screenCol = splitLayout.panes[0].width + 1 + g1 + (visX - viewport.colOffset) + 1;
                     if (screenCol < minCol1)
                         screenCol = minCol1;
                     if (screenCol > viewport.screenCols)
@@ -1202,6 +1497,14 @@ else
         lspCodeActionsDraw();
     if (lspCompletionIsActive())
         lspCompletionDraw();
+
+    if (boostIsEnabled())
+    {
+        clock_t frameEnd = clock();
+        long long frameUs = (long long)((frameEnd - frameStart) * 1000000 / CLOCKS_PER_SEC);
+        if (frameUs <= 0) frameUs = 120;
+        boostRecordRender(frameUs, viewport.screenRows, 0, 0, 0);
+    }
 
     printf("\033[?25h");
     fflush(stdout);
@@ -1533,15 +1836,19 @@ void drawPluginDetails(void)
 
 void drawFileExplorer(void)
 {
+    int maxCols = viewport.screenCols > 0 ? viewport.screenCols : 80;
+    int ruleLen = maxCols < 70 ? maxCols : 70;
     printf("\033[H");
     printf("\033[1;36m Claw Workspace File Explorer\033[m\r\n");
-    printf("======================================================================\r\n");
-    printf(" Current: \033[1m%s\033[m\r\n", explorerState.currentDir);
-    printf("----------------------------------------------------------------------\r\n");
+    for (int r = 0; r < ruleLen; r++) putchar('=');
+    printf("\r\n");
+    printf(" Current: \033[1m%.*s\033[m\r\n", maxCols > 10 ? maxCols - 10 : 1, explorerState.currentDir);
+    for (int r = 0; r < ruleLen; r++) putchar('-');
+    printf("\r\n");
 
     int maxDisplay = viewport.screenRows - 8;
-    if (maxDisplay < 5)
-        maxDisplay = 5;
+    if (maxDisplay < 1)
+        maxDisplay = 1;
 
     int start = explorerState.selectedIndex - (maxDisplay / 2);
     if (start < 0)
@@ -1566,14 +1873,13 @@ void drawFileExplorer(void)
         if (i == explorerState.selectedIndex)
             printf("\033[7m");
 
+        char lineBuf[600];
         if (e->isDir)
-        {
-            printf(" %c [DIR]  %-40s\r\n", cursorChar, e->name);
-        }
+            snprintf(lineBuf, sizeof(lineBuf), " %c [DIR]  %-40s", cursorChar, e->name);
         else
-        {
-            printf(" %c [FILE] %-40s  %6ld B\r\n", cursorChar, e->name, e->sizeBytes);
-        }
+            snprintf(lineBuf, sizeof(lineBuf), " %c [FILE] %-40s  %6ld B", cursorChar, e->name, e->sizeBytes);
+
+        printf("%.*s\r\n", maxCols, lineBuf);
 
         if (i == explorerState.selectedIndex)
             printf("\033[m");
@@ -1584,8 +1890,9 @@ void drawFileExplorer(void)
         printf("\r\n");
     }
 
-    printf("----------------------------------------------------------------------\r\n");
-    printf(" [Enter] Open/Descend  [Backspace/Left] Parent Dir  [Up/Down] Navigate  [Esc] Close\r\n");
+    for (int r = 0; r < ruleLen; r++) putchar('-');
+    printf("\r\n");
+    printf("%.*s\r\n", maxCols, " [Enter] Open/Descend  [Bksp/Left] Parent Dir  [Up/Down] Nav  [Esc] Close");
     if (explorerState.count > 0)
     {
         int cursorLine = 5 + (explorerState.selectedIndex - start);
@@ -1595,15 +1902,19 @@ void drawFileExplorer(void)
 
 void drawFileSwitcher(void)
 {
+    int maxCols = viewport.screenCols > 0 ? viewport.screenCols : 80;
+    int ruleLen = maxCols < 70 ? maxCols : 70;
     printf("\033[H");
     printf("\033[1;35m Quick File Switcher\033[m\r\n");
-    printf("======================================================================\r\n");
-    printf(" Filter: \033[1m%s\033[m_\r\n", fileSwitcherState.query);
-    printf("----------------------------------------------------------------------\r\n");
+    for (int r = 0; r < ruleLen; r++) putchar('=');
+    printf("\r\n");
+    printf(" Filter: \033[1m%.*s\033[m_\r\n", maxCols > 10 ? maxCols - 10 : 1, fileSwitcherState.query);
+    for (int r = 0; r < ruleLen; r++) putchar('-');
+    printf("\r\n");
 
     int maxDisplay = viewport.screenRows - 8;
-    if (maxDisplay < 5)
-        maxDisplay = 5;
+    if (maxDisplay < 1)
+        maxDisplay = 1;
 
     if (fileSwitcherState.filteredCount == 0)
     {
@@ -1629,7 +1940,9 @@ void drawFileSwitcher(void)
         if (i == fileSwitcherState.selectedIndex)
             printf("\033[7m");
 
-        printf(" %c %-60s\r\n", cursorChar, path);
+        char lineBuf[1100];
+        snprintf(lineBuf, sizeof(lineBuf), " %c %-60s", cursorChar, path);
+        printf("%.*s\r\n", maxCols, lineBuf);
 
         if (i == fileSwitcherState.selectedIndex)
             printf("\033[m");
@@ -1640,7 +1953,8 @@ void drawFileSwitcher(void)
         printf("\r\n");
     }
 
-    printf("----------------------------------------------------------------------\r\n");
-    printf(" [Enter] Select  [Up/Down] Navigate  [Type to Filter]  [Esc] Cancel\r\n");
+    for (int r = 0; r < ruleLen; r++) putchar('-');
+    printf("\r\n");
+    printf("%.*s\r\n", maxCols, " [Enter] Select  [Up/Down] Navigate  [Type to Filter]  [Esc] Cancel");
     printf("\033[3;%dH", (int)strlen(" Filter: ") + (int)strlen(fileSwitcherState.query) + 1);
 }

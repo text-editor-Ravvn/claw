@@ -34,7 +34,7 @@ static void trim(char *s)
 
 int pluginLoad(const char *path)
 {
-    if (pluginCountValue >= MAX_PLUGINS)
+    if (!path || pluginCountValue >= MAX_PLUGINS)
         return 0;
 
     FILE *fp = fopen(path, "r");
@@ -107,6 +107,8 @@ else if (
 }
     }
     fclose(fp);
+    if (!p.autoLoad)
+        p.enabled = 0;
     p.loadCount = 1;
     p.commandCount = 0;
     p.errorCount = 0;

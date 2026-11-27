@@ -88,8 +88,11 @@ const TemplateInfo *templatesFindById(const char *id)
     return NULL;
 }
 
-static void createDirRecursive(const char *dir)
+static int createDirRecursive(const char *dir)
 {
+    if (!dir || !*dir)
+        return 0;
+
     char tmp[512];
     snprintf(tmp, sizeof(tmp), "%s", dir);
     size_t len = strlen(tmp);
@@ -100,9 +103,7 @@ static void createDirRecursive(const char *dir)
             char slash = tmp[i];
             tmp[i] = '\0';
 #ifdef _WIN32
-            char cmd[560];
-            snprintf(cmd, sizeof(cmd), "mkdir \"%s\" 2>nul", tmp);
-            system(cmd);
+            mkdir(tmp);
 #else
             mkdir(tmp, 0755);
 #endif
@@ -110,19 +111,20 @@ static void createDirRecursive(const char *dir)
         }
     }
 #ifdef _WIN32
-    char cmd[560];
-    snprintf(cmd, sizeof(cmd), "mkdir \"%s\" 2>nul", tmp);
-    system(cmd);
+    mkdir(tmp);
 #else
     mkdir(tmp, 0755);
 #endif
+
+    struct stat st;
+    return (stat(tmp, &st) == 0 && S_ISDIR(st.st_mode)) ? 1 : 0;
 }
 
-static void writeFileWithSubstitutions(const char *filePath, const char *content, const char *proj, const char *auth, const char *yr)
+static int writeFileWithSubstitutions(const char *filePath, const char *content, const char *proj, const char *auth, const char *yr)
 {
     FILE *fp = fopen(filePath, "w");
     if (!fp)
-        return;
+        return 0;
 
     const char *p = content;
     while (*p)
@@ -147,7 +149,10 @@ static void writeFileWithSubstitutions(const char *filePath, const char *content
             fputc(*p++, fp);
         }
     }
-    fclose(fp);
+    int ok = !ferror(fp);
+    if (fclose(fp) != 0)
+        ok = 0;
+    return ok;
 }
 
 int templatesScaffold(const char *templateId, const char *targetDir, const char *projectName, const char *author)
@@ -161,7 +166,8 @@ int templatesScaffold(const char *templateId, const char *targetDir, const char 
     const char *dir = (targetDir && targetDir[0]) ? targetDir : proj;
     char yr[8] = "2026";
 
-    createDirRecursive(dir);
+    if (!createDirRecursive(dir))
+        return 0;
 
     char pathBuf[512];
 
@@ -435,7 +441,8 @@ void templateWizardHandleKey(int key, int modifiers)
             {
                 templateWizardClose();
                 char mainFilePath[512];
-                snprintf(mainFilePath, sizeof(mainFilePath), "%s/%s", templateWizard.targetDir, t->defaultFiles[1]);
+                const char *entryFile = (strcmp(t->id, "web") == 0) ? t->defaultFiles[0] : t->defaultFiles[1];
+                snprintf(mainFilePath, sizeof(mainFilePath), "%s/%s", templateWizard.targetDir, entryFile);
                 bufferManagerOpen(mainFilePath);
                 char msg[256];
                 snprintf(msg, sizeof(msg), "Created and scaffolded %s project '%s' successfully!", t->name, templateWizard.projectName);

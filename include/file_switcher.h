@@ -1,9 +1,9 @@
 #ifndef FILE_SWITCHER_H
 #define FILE_SWITCHER_H
 
-#define SWITCHER_MAX_ITEMS 64
+#define SWITCHER_MAX_ITEMS 256
 #define SWITCHER_QUERY_MAX 128
-#define SWITCHER_PATH_MAX 512
+#define SWITCHER_PATH_MAX 1024
 
 typedef struct
 {

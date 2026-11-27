@@ -1,6 +1,8 @@
-CC = gcc
+CC ?= gcc
 TARGET = claw
-CFLAGS = -Wall -Wextra -std=c11 -g -Iinclude -D_POSIX_C_SOURCE=200809L
+CPPFLAGS += -Iinclude -D_POSIX_C_SOURCE=200809L
+CFLAGS ?= -Wall -Wextra -std=c11 -g
+override CFLAGS += $(CPPFLAGS)
 SANITIZER_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer
 
 SRC = src/main.c \
@@ -50,7 +52,17 @@ SRC = src/main.c \
 	  src/templates/templates.c \
 	  src/marketplace/marketplace.c \
 	  src/marketplace/marketplace_views.c \
-	  src/marketplace/package.c
+	  src/marketplace/package.c \
+	  src/swarm/swarm.c \
+	  src/swarm/swarm_views.c \
+	  src/teamwork/teamwork.c \
+	  src/teamwork/teamwork_views.c \
+	  src/plan/plan.c \
+	  src/plan/plan_views.c \
+	  src/boost/boost.c \
+	  src/boost/boost_views.c \
+	  src/os/os.c \
+	  src/os/os_views.c
 
 OBJ = $(SRC:.c=.o)
 
@@ -105,12 +117,22 @@ test:
 	./phase12_test
 	$(CC) $(CFLAGS) tests/phase13_test.c src/marketplace/package.c src/marketplace/marketplace.c src/marketplace/marketplace_views.c src/config/config.c src/utils/string_utils.c -o phase13_test
 	./phase13_test
-	$(CC) $(CFLAGS) tests/bugfixes_test.c src/buffer/buffer.c src/buffer/row.c src/buffer/cursor.c src/history/history.c src/fileio/fileio.c src/search/search.c src/viewport/viewport.c src/config/config.c src/utils/string_utils.c -o bugfixes_test
+	$(CC) $(CFLAGS) tests/phase14_test.c src/swarm/swarm.c src/swarm/swarm_views.c -o phase14_test
+	./phase14_test
+	$(CC) $(CFLAGS) tests/phase15_test.c src/teamwork/teamwork.c src/teamwork/teamwork_views.c -o phase15_test
+	./phase15_test
+	$(CC) $(CFLAGS) tests/phase16_test.c src/plan/plan.c src/plan/plan_views.c -o phase16_test
+	./phase16_test
+	$(CC) $(CFLAGS) tests/phase17_test.c src/boost/boost.c src/boost/boost_views.c -o phase17_test
+	./phase17_test
+	$(CC) $(CFLAGS) tests/phase18_test.c src/os/os.c src/os/os_views.c -o phase18_test
+	./phase18_test
+	$(CC) $(CFLAGS) tests/bugfixes_test.c src/buffer/buffer.c src/buffer/row.c src/buffer/cursor.c src/buffer/buffer_manager.c src/history/history.c src/fileio/fileio.c src/search/search.c src/viewport/viewport.c src/input/input.c src/keymap/keymap.c src/keymap/parser.c src/boost/boost.c src/os/os.c src/plan/plan.c src/marketplace/package.c src/config/config.c src/utils/string_utils.c -o bugfixes_test
 	./bugfixes_test
-	rm -f buffer_test file_test input_test workspace_test session_test bookmark_test phase5_test project_test phase8_test git_test phase10_test phase11_test phase12_test phase13_test bugfixes_test
+	rm -f buffer_test file_test input_test workspace_test session_test bookmark_test phase5_test project_test phase8_test git_test phase10_test phase11_test phase12_test phase13_test phase14_test phase15_test phase16_test phase17_test phase18_test bugfixes_test
 
 clean:
-	rm -f $(OBJ) $(TARGET) buffer_test file_test input_test workspace_test session_test bookmark_test phase5_test project_test phase8_test git_test phase10_test phase11_test phase12_test phase13_test bugfixes_test
+	rm -f $(OBJ) $(TARGET) buffer_test file_test input_test workspace_test session_test bookmark_test phase5_test project_test phase8_test git_test phase10_test phase11_test phase12_test phase13_test phase14_test phase15_test phase16_test phase17_test phase18_test bugfixes_test
 
 rebuild: clean all
 

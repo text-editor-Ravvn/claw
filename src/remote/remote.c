@@ -1,6 +1,7 @@
 /* Claw Remote File Editing & Transport Protocol (Phase 12) */
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <ctype.h>
@@ -52,33 +53,60 @@ int remoteParseUri(const char *uriStr, RemoteUri *outUri)
         p = at + 1;
     }
 
-    /* Parse host and optional :port */
-    const char *colon = strchr(p, ':');
-    if (colon && (!firstSlash || colon < firstSlash))
+    /* Parse host and optional :port (supporting IPv6 [::1]) */
+    if (*p == '[')
     {
-        size_t hostLen = (size_t)(colon - p);
-        if (hostLen < sizeof(outUri->host))
+        const char *closeBracket = strchr(p + 1, ']');
+        if (!closeBracket || (firstSlash && closeBracket > firstSlash))
+            return 0;
+
+        size_t hostLen = (size_t)(closeBracket - (p + 1));
+        if (hostLen == 0 || hostLen >= sizeof(outUri->host))
+            return 0;
+
+        memcpy(outUri->host, p + 1, hostLen);
+        outUri->host[hostLen] = '\0';
+        p = closeBracket + 1;
+
+        if (*p == ':')
         {
-            memcpy(outUri->host, p, hostLen);
-            outUri->host[hostLen] = '\0';
+            outUri->port = atoi(p + 1);
+            p = firstSlash ? firstSlash : p + strlen(p);
         }
-        outUri->port = atoi(colon + 1);
-        p = firstSlash ? firstSlash : colon + strlen(colon);
-    }
-    else if (firstSlash)
-    {
-        size_t hostLen = (size_t)(firstSlash - p);
-        if (hostLen < sizeof(outUri->host))
+        else if (firstSlash)
         {
-            memcpy(outUri->host, p, hostLen);
-            outUri->host[hostLen] = '\0';
+            p = firstSlash;
         }
-        p = firstSlash;
     }
     else
     {
-        snprintf(outUri->host, sizeof(outUri->host), "%s", p);
-        p += strlen(p);
+        const char *colon = strchr(p, ':');
+        if (colon && (!firstSlash || colon < firstSlash))
+        {
+            size_t hostLen = (size_t)(colon - p);
+            if (hostLen < sizeof(outUri->host))
+            {
+                memcpy(outUri->host, p, hostLen);
+                outUri->host[hostLen] = '\0';
+            }
+            outUri->port = atoi(colon + 1);
+            p = firstSlash ? firstSlash : colon + strlen(colon);
+        }
+        else if (firstSlash)
+        {
+            size_t hostLen = (size_t)(firstSlash - p);
+            if (hostLen < sizeof(outUri->host))
+            {
+                memcpy(outUri->host, p, hostLen);
+                outUri->host[hostLen] = '\0';
+            }
+            p = firstSlash;
+        }
+        else
+        {
+            snprintf(outUri->host, sizeof(outUri->host), "%s", p);
+            p += strlen(p);
+        }
     }
 
     /* Default ports */
@@ -153,9 +181,16 @@ int remoteGetLocalCachePath(const char *remoteUriStr, char *outPath, size_t outS
     if (!remoteParseUri(remoteUriStr, &u))
         return 0;
 
+    uint64_t hash = 14695981039346656037ULL;
+    for (size_t i = 0; remoteUriStr[i]; i++)
+    {
+        hash ^= (unsigned char)remoteUriStr[i];
+        hash *= 1099511628211ULL;
+    }
+
     char safeName[256];
     size_t j = 0;
-    for (size_t i = 0; remoteUriStr[i] && j < sizeof(safeName) - 1; i++)
+    for (size_t i = 0; remoteUriStr[i] && j + 20 < sizeof(safeName); i++)
     {
         char c = remoteUriStr[i];
         if (isalnum((unsigned char)c) || c == '.' || c == '-')
@@ -163,7 +198,7 @@ int remoteGetLocalCachePath(const char *remoteUriStr, char *outPath, size_t outS
         else
             safeName[j++] = '_';
     }
-    safeName[j] = '\0';
+    snprintf(safeName + j, sizeof(safeName) - j, "_%016llx", (unsigned long long)hash);
 
     int written = snprintf(outPath, outSize, "%s/%s", REMOTE_CACHE_DIR, safeName);
     return (written > 0 && (size_t)written < outSize) ? written : 0;

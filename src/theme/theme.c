@@ -187,9 +187,10 @@ void themeSet(ThemeType theme)
     if(theme < 0 || theme >= THEME_COUNT)
        theme = THEME_DEFAULT;
 
+    previewActive = 0;
+    themeBeforePreview = NULL;
     currentThemeIndex = (int)theme;
     activeTheme = themes[currentThemeIndex];
-
 }
 
 
@@ -239,19 +240,28 @@ static int ensureThemeDirectory(const char *directory)
     if (written < 0 || (size_t)written >= sizeof(path))
         return 0;
 
-    for (char *p = path + 1; ; p++)
+    char *start = path;
+    if (start[0] && start[1] == ':' && (start[2] == '/' || start[2] == '\\'))
+        start += 3;
+    else if (start[0] == '/' || start[0] == '\\')
+        start += 1;
+
+    for (char *p = start; ; p++)
     {
-        if (*p == '/' || *p == '\0')
+        if (*p == '/' || *p == '\\' || *p == '\0')
         {
             char saved = *p;
             *p = '\0';
 
+            if (*path)
+            {
 #ifdef _WIN32
-            if (*path && mkdir(path) != 0 && errno != EEXIST)
+                if (mkdir(path) != 0 && errno != EEXIST)
 #else
-            if (*path && mkdir(path, 0700) != 0 && errno != EEXIST)
+                if (mkdir(path, 0700) != 0 && errno != EEXIST)
 #endif
-                return 0;
+                    return 0;
+            }
 
             *p = saved;
 
@@ -572,10 +582,58 @@ int themeUpdateCustom(size_t index, const char *name, const int codes[9])
     if (!target->path[0])
         return 0;
 
-    /* Create a unique temporary file beside the existing theme file. */
+    /* Compute destination path in case the theme name changed. */
+    char destPath[PATH_MAX];
+    const char *lastSlash = NULL;
+    for (const char *p = target->path; *p; p++)
+    {
+        if (*p == '/' || *p == '\\')
+            lastSlash = p;
+    }
+
+    char sanitized[THEME_NAME_SIZE * 2];
+    size_t sout = 0;
+    for (const char *p = name; *p && sout < sizeof(sanitized) - 6; p++)
+    {
+        char c = *p;
+        if (c == ' ')
+            c = '-';
+        if (c >= 'A' && c <= 'Z')
+            c = (char)(c - 'A' + 'a');
+        sanitized[sout++] = c;
+    }
+    sanitized[sout] = '\0';
+
+    int written;
+    if (lastSlash)
+    {
+        size_t dirLen = (size_t)(lastSlash - target->path);
+        written = snprintf(destPath, sizeof(destPath), "%.*s/%s.conf",
+                           (int)dirLen, target->path, sanitized);
+    }
+    else
+    {
+        written = snprintf(destPath, sizeof(destPath), "%s.conf", sanitized);
+    }
+
+    if (written < 0 || (size_t)written >= sizeof(destPath))
+        return 0;
+
+    int pathChanged = (strcmp(destPath, target->path) != 0);
+    if (pathChanged)
+    {
+        FILE *existing = fopen(destPath, "r");
+        if (existing)
+        {
+            fclose(existing);
+            return 0;
+        }
+    }
+
+    /* Create a unique temporary file beside the destination theme file. */
     char tempPath[PATH_MAX];
-    int written = snprintf(tempPath, sizeof(tempPath),
-                           "%s.tmpXXXXXX", target->path);
+    written = snprintf(tempPath, sizeof(tempPath),
+                       "%s.tmpXXXXXX", destPath);
 
     if (written < 0 || (size_t)written >= sizeof(tempPath))
         return 0;
@@ -604,10 +662,21 @@ int themeUpdateCustom(size_t index, const char *name, const int codes[9])
     if (fclose(file) != 0)
         ok = 0;
 
-    if (!ok || rename(tempPath, target->path) != 0)
+#ifdef _WIN32
+    if (ok && !pathChanged)
+        remove(destPath);
+#endif
+
+    if (!ok || rename(tempPath, destPath) != 0)
     {
         remove(tempPath);
         return 0;
+    }
+
+    if (pathChanged)
+    {
+        remove(target->path);
+        snprintf(target->path, sizeof(target->path), "%s", destPath);
     }
 
     /* The file is saved. Now update the in-memory theme. */
@@ -860,6 +929,7 @@ const char *themeColor(
             return activeTheme->type;
 
         case HL_STRING:
+        case HL_CHAR_LITERAL:
             return activeTheme->string;
 
         case HL_NUMBER:
@@ -876,6 +946,7 @@ const char *themeColor(
             return activeTheme->operator;
 
         case HL_MATCH:
+        case HL_BRACKET_MATCH:
             return activeTheme->match;
 
         default:
@@ -912,6 +983,30 @@ const char *themeCurrentName(void)
     return customThemes[currentThemeIndex - (int)THEME_COUNT].name;
 }
 
+const char *themeBuiltinName(size_t index)
+{
+    static const char *names[] = {
+        "default",
+        "dracula",
+        "nord",
+        "gruvbox",
+        "light",
+        "catppuccin",
+        "tokyo-night",
+        "monokai",
+        "solarized",
+        "kanagawa"
+    };
+    if (index >= 10)
+        return NULL;
+    return names[index];
+}
+
+int themeCurrentIndex(void)
+{
+    return currentThemeIndex;
+}
+
 int themeNext(void)
 {
     int totalThemes = (int)THEME_COUNT + (int)customThemeCount;
@@ -919,6 +1014,8 @@ int themeNext(void)
     if (totalThemes <= 0)
         return 0;
 
+    previewActive = 0;
+    themeBeforePreview = NULL;
     currentThemeIndex = (currentThemeIndex + 1) % totalThemes;
 
     if (currentThemeIndex < (int)THEME_COUNT)
@@ -960,7 +1057,9 @@ int themeGetCustomColors(size_t index, int codes[9])
             return 0;
 
         /* Read standard ANSI colour sequences such as ESC[31m. */
-        if (sscanf(color, "\033[%dm", &code) == 1 &&
+        int consumed = 0;
+        if (sscanf(color, "\033[%d%n", &code, &consumed) == 1 &&
+            consumed > 0 && color[consumed] == 'm' && color[consumed + 1] == '\0' &&
             code >= 0 && code <= 107)
         {
             codes[i] = code;

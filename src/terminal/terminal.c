@@ -50,12 +50,6 @@ void terminalOpen(void)
         terminalInit();
         integratedTerminal.active = 1;
     }
-    else if (workspaceIsActive() && workspaceGetRoot())
-    {
-        /* Keep workingDir synced with active workspace */
-        snprintf(integratedTerminal.workingDir, sizeof(integratedTerminal.workingDir),
-                 "%s", workspaceGetRoot());
-    }
     editorSetStatusMessage("Terminal panel opened (Ctrl+` or Esc to close)");
 }
 
@@ -111,8 +105,11 @@ void terminalAppendOutput(const char *text)
 void terminalScroll(int delta)
 {
     integratedTerminal.scrollOffset += delta;
-    if (integratedTerminal.scrollOffset < 0)
+    if (integratedTerminal.lineCount <= 0 || integratedTerminal.scrollOffset < 0)
+    {
         integratedTerminal.scrollOffset = 0;
+        return;
+    }
     if (integratedTerminal.scrollOffset > integratedTerminal.lineCount - 1)
         integratedTerminal.scrollOffset = integratedTerminal.lineCount - 1;
 }
@@ -227,9 +224,57 @@ void terminalExecuteCommand(const char *command)
     }
 
     /* Execute via shell in working directory */
-    char execCmd[1536];
+    char safeDir[2048];
+    size_t dj = 0;
+    int dirOk = 1;
+    for (size_t di = 0; integratedTerminal.workingDir[di] != '\0'; di++)
+    {
+        unsigned char c = (unsigned char)integratedTerminal.workingDir[di];
+#ifdef _WIN32
+        if (c == '"' || c == '\r' || c == '\n' || dj + 1 >= sizeof(safeDir))
+        {
+            dirOk = 0;
+            break;
+        }
+        safeDir[dj++] = (char)c;
+#else
+        if (c == '"' || c == '\\' || c == '$' || c == '`')
+        {
+            if (dj + 2 >= sizeof(safeDir))
+            {
+                dirOk = 0;
+                break;
+            }
+            safeDir[dj++] = '\\';
+            safeDir[dj++] = (char)c;
+        }
+        else
+        {
+            if (dj + 1 >= sizeof(safeDir))
+            {
+                dirOk = 0;
+                break;
+            }
+            safeDir[dj++] = (char)c;
+        }
+#endif
+    }
+    safeDir[dj] = '\0';
+
+    if (!dirOk)
+    {
+        terminalAppendOutput("Invalid working directory path.");
+        return;
+    }
+
+    char execCmd[3072];
+#ifdef _WIN32
+    snprintf(execCmd, sizeof(execCmd), "cd /d \"%s\" && %s 2>&1",
+             safeDir, command);
+#else
     snprintf(execCmd, sizeof(execCmd), "cd \"%s\" && %s 2>&1",
-             integratedTerminal.workingDir, command);
+             safeDir, command);
+#endif
 
     FILE *pipe = popen(execCmd, "r");
     if (!pipe)
@@ -238,16 +283,21 @@ void terminalExecuteCommand(const char *command)
         return;
     }
 
-    char buffer[512];
-    while (fgets(buffer, sizeof(buffer), pipe))
+    char outBuf[512];
+    while (fgets(outBuf, sizeof(outBuf), pipe))
     {
-        terminalAppendOutput(buffer);
+        terminalAppendOutput(outBuf);
     }
     int status = pclose(pipe);
-    if (status != 0)
+    int exitCode = status;
+#if !defined(_WIN32) && defined(WIFEXITED)
+    if (WIFEXITED(status))
+        exitCode = WEXITSTATUS(status);
+#endif
+    if (exitCode != 0)
     {
         char exitMsg[64];
-        snprintf(exitMsg, sizeof(exitMsg), "[Process exited with status %d]", status);
+        snprintf(exitMsg, sizeof(exitMsg), "[Process exited with status %d]", exitCode);
         terminalAppendOutput(exitMsg);
     }
 
@@ -390,7 +440,7 @@ int terminalHandleKey(KeyEvent event)
         return 1;
     }
 
-    if (key >= 32 && key <= 126)
+    if (key >= 32 && key <= 126 && !(event.modifiers & (MOD_CTRL | MOD_ALT)))
     {
         if (integratedTerminal.commandLen < TERMINAL_CMD_MAX - 1)
         {

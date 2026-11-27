@@ -41,6 +41,11 @@
 #include "templates.h"
 #include "marketplace.h"
 #include "package.h"
+#include "swarm.h"
+#include "teamwork.h"
+#include "plan.h"
+#include "boost.h"
+#include "os.h"
 
 char *currentFile = NULL;
 static char statusMessage[128] = "";
@@ -106,7 +111,10 @@ void performGotoLine(void)
 
     cursor.x = col - 1;
 
-    viewport.rowOffset = cursor.y - (viewport.screenRows / 2);
+    int viewRows = (splitIsActive() && splitGetActivePane())
+                       ? splitGetActivePane()->height
+                       : viewport.screenRows;
+    viewport.rowOffset = cursor.y - (viewRows / 2);
     if (viewport.rowOffset < 0)
         viewport.rowOffset = 0;
 
@@ -191,6 +199,9 @@ void editorInit(void)
             configLoad("config/claw.conf");
     }
 
+    workspaceInit();
+    workspaceLoadConfig();
+
     layoutInit();
     /* Set up key bindings from defaults, then overlay the chosen keymap. */
     keymapInit();
@@ -207,14 +218,18 @@ void editorInit(void)
         keymapLoad(keymapPath);
     }
 
+    if (workspaceIsActive())
+    {
+        char wsKeymap[1024];
+        snprintf(wsKeymap, sizeof(wsKeymap), "%s/.claw/keymap.conf", workspaceGetRoot());
+        keymapLoad(wsKeymap);
+    }
+
     bufferInit();
     bufferManagerInit();
     historyInit();
     highlightInit();
     viewportInit();
-
-    workspaceInit();
-    workspaceLoadConfig();
     projectInit();
     recentInit();
     bookmarkInit();
@@ -227,6 +242,12 @@ void editorInit(void)
     remoteInit();
     templatesInit();
     marketplaceInit();
+    swarmInit();
+    teamworkInit();
+    planInit();
+    planLoad(".claw/goals.conf");
+    boostInit();
+    osInit();
 
     if (workspaceIsActive())
     {
@@ -288,11 +309,12 @@ void openStatusBarSettings(void)
 void closeStatusBarSettings(void)
 {
     statusBarSettingsMenu.active = 0;
+    renderForceClear();
 }
 
 int saveStatusBarSettings(void)
 {
-    return configApplyStatusBarSettings(
+    return configSaveStatusBarSettings(
         statusBarSettingsMenu.values,
         STATUSBAR_OPTION_COUNT
     );
@@ -377,6 +399,16 @@ void drawStatusBarSettings(void)
            row, left + 2,
            panelWidth - 4, panelWidth - 4,
            "Up/Down: Navigate  Space: Toggle  Enter: Save  Esc: Cancel");
+    row++;
+
+    const char *statusMsg = editorStatusMessage();
+    if (statusMsg && statusMsg[0] != '\0')
+    {
+        printf("\033[%d;%dH\033[1;33m%-*.*s\033[0m",
+               row, left + 2,
+               panelWidth - 4, panelWidth - 4,
+               statusMsg);
+    }
 
     /* Don't draw beyond a short terminal. */
     if (rows > 0 && row > rows)
@@ -413,6 +445,7 @@ void openLayoutSettings(void)
 void closeLayoutSettings(void)
 {
     layoutSettingsMenu.active = 0;
+    renderForceClear();
 }
 
 void applyLayoutSettings(void)
@@ -503,11 +536,26 @@ void drawLayoutSettings(void)
     fflush(stdout);
 }
 
+static int isPrintableInput(int key, int modifiers)
+{
+    return ((key >= 32 && key <= 126) || (key >= 0x80 && key <= 0xFF)) &&
+           !(modifiers & (MOD_CTRL | MOD_ALT));
+}
+
 void editorRun(void)
 {
     /* Redraw current state, wait for one command, then apply it. */
     while (1)
 {
+    if (rawModeResizePending())
+    {
+        viewportUpdateSize();
+        if (splitIsActive())
+            splitUpdateDimensions(viewport.screenRows, viewport.screenCols);
+        scrollEditor();
+        renderForceClear();
+    }
+
     viewportUpdateSize();
     updateBracketMatch();
     refreshScreen();
@@ -518,13 +566,18 @@ void editorRun(void)
     int key =
         event.key;
 
+    if (key == -1)
+        return;
+
+    if (key == 0 && event.modifiers == 0)
+        continue;
+
     if (welcomeSplashIsActive())
     {
+        dismissWelcomeSplash();
         if ((event.key == ' ' || event.key == '\r' || event.key == '\n' || event.key == 27 || event.key == 'q') &&
             event.modifiers == 0)
-            dismissWelcomeSplash();
-
-        continue;
+            continue;
     }
 
     /* Phase 9 — Source Control Interactive Modals */
@@ -629,6 +682,46 @@ void editorRun(void)
         continue;
     }
 
+    /* Phase 14 — Swarm Intelligence Modal */
+    if (swarmDashboardIsActive())
+    {
+        swarmDashboardHandleKey(event.key, event.modifiers);
+        renderForceClear();
+        continue;
+    }
+
+    /* Phase 15 — Teamwork Modal */
+    if (teamworkModalIsActive())
+    {
+        teamworkModalHandleKey(event.key, event.modifiers);
+        renderForceClear();
+        continue;
+    }
+
+    /* Phase 16 — Project Planning & Goals Modal */
+    if (planDashboardIsActive())
+    {
+        planDashboardHandleKey(event.key, event.modifiers);
+        renderForceClear();
+        continue;
+    }
+
+    /* Phase 17 — Turbo Boost HUD Modal */
+    if (boostDashboardIsActive())
+    {
+        boostDashboardHandleKey(event.key, event.modifiers);
+        renderForceClear();
+        continue;
+    }
+
+    /* Phase 18 — ClawOS System Diagnostics Modal */
+    if (osDashboardIsActive())
+    {
+        osDashboardHandleKey(event.key, event.modifiers);
+        renderForceClear();
+        continue;
+    }
+
     if (symbolsIsActive())
     {
         if (key == 27)
@@ -663,7 +756,7 @@ void editorRun(void)
             continue;
         }
 
-        if (key >= 32 && key <= 126)
+        if (isPrintableInput(key, event.modifiers))
         {
             symbolsAddChar((char)key);
             continue;
@@ -762,8 +855,6 @@ void editorRun(void)
     /* ---------- Custom Theme Manager Menu ---------- */
     if (themeManagerMenu.active)
     {
-        size_t count = themeCustomCount();
-
         if (themeManagerMenu.pathPromptActive)
         {
             if (key == 27)
@@ -783,8 +874,9 @@ void editorRun(void)
                 {
                     if (themeManagerMenu.exportMode)
                     {
+                        size_t cIdx = themeManagerMenu.selected >= 10 ? (size_t)(themeManagerMenu.selected - 10) : 0;
                         success = themeExportCustom(
-                            (size_t)themeManagerMenu.selected,
+                            cIdx,
                             themeManagerMenu.path);
                     }
                     else
@@ -829,7 +921,7 @@ void editorRun(void)
                 continue;
             }
 
-            if (key >= 32 && key <= 126 &&
+            if (isPrintableInput(key, event.modifiers) &&
                 themeManagerMenu.pathLength <
                     (int)sizeof(themeManagerMenu.path) - 1)
             {
@@ -843,26 +935,38 @@ void editorRun(void)
             continue;
         }
 
+        size_t customCount = themeCustomCount();
+        int totalThemes = 10 + (int)customCount;
+
         if (themeManagerMenu.confirmDelete)
         {
             if (key == 'y' || key == 'Y')
             {
-                if (themeDeleteCustom((size_t)themeManagerMenu.selected))
+                if (themeManagerMenu.selected >= 10)
                 {
-                    count = themeCustomCount();
+                    size_t cIdx = (size_t)(themeManagerMenu.selected - 10);
+                    if (themeDeleteCustom(cIdx))
+                    {
+                        customCount = themeCustomCount();
+                        totalThemes = 10 + (int)customCount;
 
-                    if (count == 0)
-                        themeManagerMenu.selected = 0;
-                    else if ((size_t)themeManagerMenu.selected >= count)
-                        themeManagerMenu.selected = (int)count - 1;
+                        if (themeManagerMenu.selected >= totalThemes)
+                            themeManagerMenu.selected = totalThemes > 0 ? totalThemes - 1 : 0;
 
-                    themeManagerMenu.confirmDelete = 0;
-                    editorSetStatusMessage("Custom theme deleted");
+                        themeManagerMenu.confirmDelete = 0;
+                        snprintf(themeManagerMenu.message, sizeof(themeManagerMenu.message), "Custom theme deleted");
+                        editorSetStatusMessage(themeManagerMenu.message);
+                    }
+                    else
+                    {
+                        themeManagerMenu.confirmDelete = 0;
+                        snprintf(themeManagerMenu.message, sizeof(themeManagerMenu.message), "Could not delete custom theme");
+                        editorSetStatusMessage(themeManagerMenu.message);
+                    }
                 }
                 else
                 {
                     themeManagerMenu.confirmDelete = 0;
-                    editorSetStatusMessage("Could not delete custom theme");
                 }
             }
             else if (key == 'n' || key == 'N' || key == 27)
@@ -883,33 +987,51 @@ void editorRun(void)
         {
             if (themeManagerMenu.selected > 0)
                 themeManagerMenu.selected--;
+            else if (totalThemes > 0)
+                themeManagerMenu.selected = totalThemes - 1;
             continue;
         }
 
         if (key == ARROW_DOWN)
         {
-            if (count > 0 &&
-                themeManagerMenu.selected < (int)count - 1 &&
-                themeManagerMenu.selected < 4)
+            if (themeManagerMenu.selected < totalThemes - 1)
                 themeManagerMenu.selected++;
+            else if (totalThemes > 0)
+                themeManagerMenu.selected = 0;
             continue;
         }
 
         if (key == '\r' || key == '\n')
         {
-            if (count > 0 &&
-                themeActivateCustom((size_t)themeManagerMenu.selected))
+            if (themeManagerMenu.selected < 10)
             {
-                editorSetStatusMessage("Custom theme activated");
+                themeSet((ThemeType)themeManagerMenu.selected);
+                snprintf(themeManagerMenu.message, sizeof(themeManagerMenu.message), "Theme activated: %s", themeCurrentName());
+                editorSetStatusMessage(themeManagerMenu.message);
+            }
+            else
+            {
+                size_t cIdx = (size_t)(themeManagerMenu.selected - 10);
+                if (themeActivateCustom(cIdx))
+                {
+                    snprintf(themeManagerMenu.message, sizeof(themeManagerMenu.message), "Custom theme activated: %s", themeCurrentName());
+                    editorSetStatusMessage(themeManagerMenu.message);
+                }
             }
             continue;
         }
 
-        if ((key == 'd' || key == 'D') &&
-            count > 0 &&
-            (size_t)themeManagerMenu.selected < count)
+        if (key == 'd' || key == 'D')
         {
-            themeManagerMenu.confirmDelete = 1;
+            if (themeManagerMenu.selected >= 10)
+            {
+                themeManagerMenu.confirmDelete = 1;
+            }
+            else
+            {
+                snprintf(themeManagerMenu.message, sizeof(themeManagerMenu.message), "Cannot delete built-in theme");
+                editorSetStatusMessage(themeManagerMenu.message);
+            }
             continue;
         }
 
@@ -922,22 +1044,26 @@ void editorRun(void)
             continue;
         }
 
-        if ((key == 'e' || key == 'E') &&
-            count > 0 &&
-            (size_t)themeManagerMenu.selected < count)
+        if (key == 'e' || key == 'E')
         {
-            themeManagerMenu.pathPromptActive = 1;
-            themeManagerMenu.exportMode = 1;
-            themeManagerMenu.pathLength = 0;
-            themeManagerMenu.path[0] = '\0';
+            if (themeManagerMenu.selected >= 10)
+            {
+                themeManagerMenu.pathPromptActive = 1;
+                themeManagerMenu.exportMode = 1;
+                themeManagerMenu.pathLength = 0;
+                themeManagerMenu.path[0] = '\0';
+            }
+            else
+            {
+                snprintf(themeManagerMenu.message, sizeof(themeManagerMenu.message), "Can only export custom themes");
+                editorSetStatusMessage(themeManagerMenu.message);
+            }
             continue;
         }
 
-            if ((key == 'm' || key == 'M') &&
-            count > 0 &&
-            (size_t)themeManagerMenu.selected < count)
+        if ((key == 'm' || key == 'M') && themeManagerMenu.selected >= 10)
         {
-            size_t index = (size_t)themeManagerMenu.selected;
+            size_t index = (size_t)(themeManagerMenu.selected - 10);
             const char *name = themeCustomName(index);
 
             if (name &&
@@ -1002,19 +1128,6 @@ void editorRun(void)
             continue;
         }
 
-        if (key == 127 || key == 8)
-        {
-            if (themeMakerMenu.nameLength > 0) {
-                themeMakerMenu.nameLength--;
-                themeMakerMenu.name[themeMakerMenu.nameLength] = '\0';
-
-                if (themeMakerMenu.nameLength > 0) {
-                    themePreviewCustom(themeMakerMenu.name, themeMakerMenu.codes);
-                }
-            }
-            continue;
-        }
-
         if (event.key == 's' && (event.modifiers & MOD_CTRL))
         {
             saveThemeMaker();
@@ -1069,21 +1182,24 @@ void editorRun(void)
         {
             if (key == 127 || key == 8)
             {
-                if (themeMakerMenu.nameLength > 1)
+                if (themeMakerMenu.nameLength > 0)
                 {
                     themeMakerMenu.nameLength--;
                     themeMakerMenu.name[themeMakerMenu.nameLength] = '\0';
 
-                    themePreviewCustom(
-                        themeMakerMenu.name,
-                        themeMakerMenu.codes
-                    );
+                    if (themeMakerMenu.nameLength > 0)
+                    {
+                        themePreviewCustom(
+                            themeMakerMenu.name,
+                            themeMakerMenu.codes
+                        );
+                    }
                 }
 
                 continue;
             }
 
-            if (key >= 32 && key <= 126 &&
+            if (isPrintableInput(key, event.modifiers) &&
                 themeMakerMenu.nameLength <
                     THEME_MAKER_NAME_SIZE - 1)
             {
@@ -1214,19 +1330,6 @@ void editorRun(void)
 
             continue;
         }
-
-    /* Clear active search highlight */
-    if (key == 27 &&
-    searchState.matchCount > 0)
-    {
-    clearSearchResults();
-
-    editorSetStatusMessage(
-        "Search cancelled"
-    );
-
-    continue;
-    }
 
     /* ---------- Git View (read-only) ---------- */
 if (gitView.active)
@@ -1487,6 +1590,15 @@ if (pluginManager.active)
             continue;
         }
 
+        if (key == ARROW_RIGHT)
+        {
+            if (explorerIsSelectedDir())
+            {
+                explorerEnter();
+            }
+            continue;
+        }
+
         if (key == '\r' || key == '\n')
         {
             if (explorerIsSelectedDir())
@@ -1500,13 +1612,16 @@ if (pluginManager.active)
                 {
                     char chosen[512];
                     snprintf(chosen, sizeof(chosen), "%s", path);
+                    int alreadyOpen = (bufferManagerFind(chosen) >= 0);
                     explorerClose();
                     if (bufferManagerOpen(chosen) >= 0)
                     {
                         recentAddFile(chosen);
-                        bookmarkClearAll();
-                        viewport.rowOffset = 0;
-                        viewport.colOffset = 0;
+                        if (!alreadyOpen)
+                        {
+                            viewport.rowOffset = 0;
+                            viewport.colOffset = 0;
+                        }
                         highlightInit();
                         gitRefreshStatus(currentFile);
                         renderForceClear();
@@ -1554,22 +1669,25 @@ if (pluginManager.active)
             {
                 char chosen[512];
                 snprintf(chosen, sizeof(chosen), "%s", sel);
+                int alreadyOpen = (bufferManagerFind(chosen) >= 0);
                 if (bufferManagerOpen(chosen) >= 0)
                 {
                     recentAddFile(chosen);
-                    bookmarkClearAll();
-                    viewport.rowOffset = 0;
-                    viewport.colOffset = 0;
+                    if (!alreadyOpen)
+                    {
+                        viewport.rowOffset = 0;
+                        viewport.colOffset = 0;
+                    }
                     highlightInit();
                     gitRefreshStatus(currentFile);
-                    renderForceClear();
                 }
             }
             fileSwitcherClose();
+            renderForceClear();
             continue;
         }
 
-        if (key >= 32 && key <= 126)
+        if (isPrintableInput(key, event.modifiers))
         {
             fileSwitcherAddChar((char)key);
             continue;
@@ -1605,7 +1723,8 @@ if (pluginManager.active)
             continue;
         }
 
-        if ((key >= '0' && key <= '9') || key == ':')
+        if (((key >= '0' && key <= '9') || key == ':') &&
+            !(event.modifiers & (MOD_CTRL | MOD_ALT)))
         {
             if (gotoPrompt.length < (int)sizeof(gotoPrompt.input) - 1)
             {
@@ -1692,7 +1811,7 @@ if (pluginManager.active)
             continue;
         }
 
-        if (key >= 32 && key <= 126 &&
+        if (isPrintableInput(key, event.modifiers) &&
             savePrompt.length < 255)
         {
             savePrompt.filename[
@@ -1708,60 +1827,108 @@ if (pluginManager.active)
     }
 
     if (searchState.active)
-{
-    if (key == 27)
     {
-        clearSearchResults();
-        closeSearchPrompt();
-
-        editorSetStatusMessage(
-            searchState.replaceMode
-                ? "Replace cancelled"
-                : "Search cancelled"
-        );
-
-        continue;
-    }
-    if (searchState.replaceMode &&
-        (event.key == 'a' && (event.modifiers & MOD_CTRL)))
-{
-    replaceAllMatches();
-
-    closeSearchPrompt();
-
-    continue;
-}
-
-    if (key == '\r' || key == '\n')
-{
-    if (searchState.replaceMode)
-    {
-        replaceCurrentMatch();
-
-        if (searchState.matchCount == 0)
+        if (key == 27)
         {
+            int wasReplace = searchState.replaceMode;
+            clearSearchResults();
             closeSearchPrompt();
+
+            editorSetStatusMessage(
+                wasReplace
+                    ? "Replace cancelled"
+                    : "Search cancelled"
+            );
+
+            continue;
         }
 
-        continue;
-    }
-    else
-    {
-        performSearch();
+        if (!searchState.replaceMode &&
+            event.key == 'r' && event.modifiers == MOD_CTRL)
+        {
+            searchState.replaceMode = 1;
+            performSearch();
+            continue;
+        }
 
-        closeSearchPrompt();
+        if (searchState.replaceMode &&
+            (event.key == 'a' && (event.modifiers & MOD_CTRL)))
+        {
+            replaceAllMatches();
+            closeSearchPrompt();
+            continue;
+        }
 
-        continue;
-    }
-}
+        if (key == ARROW_DOWN || (event.key == 'n' && (event.modifiers & MOD_CTRL)))
+        {
+            nextMatch();
+            continue;
+        }
 
-    if (key == 127 || key == 8)
-    {
+        if (key == ARROW_UP || (event.key == 'p' && (event.modifiers & MOD_CTRL)))
+        {
+            previousMatch();
+            continue;
+        }
+
+        if (key == '\r' || key == '\n')
+        {
+            if (searchState.replaceMode)
+            {
+                replaceCurrentMatch();
+
+                if (searchState.matchCount == 0)
+                {
+                    closeSearchPrompt();
+                }
+
+                continue;
+            }
+            else
+            {
+                performSearch();
+                closeSearchPrompt();
+                continue;
+            }
+        }
+
+        if (key == 127 || key == 8)
+        {
+            if (searchState.replaceMode)
+            {
+                if (searchState.replacementLength > 0)
+                {
+                    searchState.replacementLength--;
+
+                    searchState.replacement[
+                        searchState.replacementLength
+                    ] = '\0';
+                }
+            }
+            else
+            {
+                if (searchState.length > 0)
+                {
+                    searchState.length--;
+
+                    searchState.query[
+                        searchState.length
+                    ] = '\0';
+                    refreshSearchMatches();
+                }
+            }
+
+            continue;
+        }
+
         if (searchState.replaceMode)
         {
-            if (searchState.replacementLength > 0)
+            if (isPrintableInput(key, event.modifiers) &&
+                searchState.replacementLength < 127)
             {
-                searchState.replacementLength--;
+                searchState.replacement[
+                    searchState.replacementLength++
+                ] = (char)key;
 
                 searchState.replacement[
                     searchState.replacementLength
@@ -1770,55 +1937,77 @@ if (pluginManager.active)
         }
         else
         {
-            if (searchState.length > 0)
+            if (isPrintableInput(key, event.modifiers) &&
+                searchState.length < 127)
             {
-                searchState.length--;
+                searchState.query[
+                    searchState.length++
+                ] = (char)key;
 
                 searchState.query[
                     searchState.length
                 ] = '\0';
+                refreshSearchMatches();
             }
         }
 
         continue;
     }
 
-    if (searchState.replaceMode)
+    if (pasteIsActive())
     {
-        if (key >= 32 &&
-            key <= 126 &&
-            searchState.replacementLength < 127)
+        if (key == '\r' || key == '\n')
         {
-            searchState.replacement[
-                searchState.replacementLength++
-            ] = key;
-
-            searchState.replacement[
-                searchState.replacementLength
-            ] = '\0';
+            if (selectionIsActive())
+                selectionDelete();
+            insertNewLine();
         }
-    }
-    else
-    {
-        if (key >= 32 &&
-            key <= 126 &&
-            searchState.length < 127)
+        else if (key == '\t')
         {
-            searchState.query[
-                searchState.length++
-            ] = key;
-
-            searchState.query[
-                searchState.length
-            ] = '\0';
+            if (selectionIsActive())
+                selectionDelete();
+            insertChar('\t');
         }
+        else if (isPrintableInput(key, event.modifiers))
+        {
+            if (selectionIsActive())
+                selectionDelete();
+            insertChar((char)key);
+        }
+        scrollEditor();
+        continue;
     }
 
-    continue;
-}
+    /* Select All (Ctrl+A) in standard editor */
+    if (event.key == 'a' && event.modifiers == MOD_CTRL)
+    {
+        selection.active = 1;
+        selection.startY = 0;
+        selection.startX = 0;
+        selection.endY = (buffer.numRows > 0) ? buffer.numRows - 1 : 0;
+        selection.endX = (buffer.numRows > 0 && buffer.rows) ? buffer.rows[selection.endY].size : 0;
+        cursor.y = selection.endY;
+        cursor.x = selection.endX;
+        editorSetStatusMessage("All text selected");
+        scrollEditor();
+        continue;
+    }
 
-    if (key == -1)
-        return;
+    /* Escape clears selection or search match highlights */
+    if (key == 27)
+    {
+        if (selectionIsActive())
+        {
+            selectionClear();
+            editorSetStatusMessage("Selection cleared");
+        }
+        else if (searchState.matchCount > 0)
+        {
+            clearSearchResults();
+            editorSetStatusMessage("Search cleared");
+        }
+        continue;
+    }
 
     /* Check if this key has a command binding. */
    int action =
@@ -1834,7 +2023,18 @@ if (pluginManager.active)
     /* Handle quit specially because of the confirmation flow. */
     if (action == CMD_QUIT)
 {
-    if (buffer.modified && !quitRequested)
+    bufferManagerSyncFromGlobal();
+    int anyModified = buffer.modified;
+    for (int b = 0; b < bufferManager.count; b++)
+    {
+        if (bufferManager.buffers[b].doc.modified)
+        {
+            anyModified = 1;
+            break;
+        }
+    }
+
+    if (anyModified && !quitRequested)
     {
         quitRequested = 1;
 
@@ -1870,54 +2070,175 @@ if (pluginManager.active)
     switch (key)
     {
         case ARROW_UP:
-            moveCursorUp();
+            if (event.modifiers & MOD_SHIFT)
+            {
+                selectionStart();
+                moveCursorUp();
+                selectionUpdate();
+            }
+            else
+            {
+                selectionClear();
+                moveCursorUp();
+            }
             break;
 
         case ARROW_DOWN:
-            moveCursorDown();
+            if (event.modifiers & MOD_SHIFT)
+            {
+                selectionStart();
+                moveCursorDown();
+                selectionUpdate();
+            }
+            else
+            {
+                selectionClear();
+                moveCursorDown();
+            }
             break;
 
         case ARROW_LEFT:
-            moveCursorLeft();
+            if (event.modifiers & MOD_SHIFT)
+            {
+                selectionStart();
+                moveCursorLeft();
+                selectionUpdate();
+            }
+            else
+            {
+                selectionClear();
+                moveCursorLeft();
+            }
             break;
 
         case ARROW_RIGHT:
-            moveCursorRight();
+            if (event.modifiers & MOD_SHIFT)
+            {
+                selectionStart();
+                moveCursorRight();
+                selectionUpdate();
+            }
+            else
+            {
+                selectionClear();
+                moveCursorRight();
+            }
             break;
 
         case '\r':
         case '\n':
+            if (selectionIsActive())
+                selectionDelete();
             insertNewLine();
             break;
 
         case '\t':
-        indentLine();
-        break;
+            if (event.modifiers & MOD_SHIFT)
+                unindentLine();
+            else
+                indentLine();
+            break;
 
         case BACKTAB:
             unindentLine();
             break;
 
+        case PAGE_UP:
+        {
+            int pageRows = viewport.screenRows - (layoutState.showStatusBar ? 2 : 1);
+            if (pageRows < 1) pageRows = 1;
+            if (event.modifiers & MOD_SHIFT)
+            {
+                selectionStart();
+                moveCursorPageUp(pageRows);
+                selectionUpdate();
+            }
+            else
+            {
+                selectionClear();
+                moveCursorPageUp(pageRows);
+            }
+            break;
+        }
+
+        case PAGE_DOWN:
+        {
+            int pageRows = viewport.screenRows - (layoutState.showStatusBar ? 2 : 1);
+            if (pageRows < 1) pageRows = 1;
+            if (event.modifiers & MOD_SHIFT)
+            {
+                selectionStart();
+                moveCursorPageDown(pageRows);
+                selectionUpdate();
+            }
+            else
+            {
+                selectionClear();
+                moveCursorPageDown(pageRows);
+            }
+            break;
+        }
+
         case HOME_KEY:
-            moveCursorToStart();
+            if (event.modifiers & MOD_SHIFT)
+            {
+                selectionStart();
+                if (event.modifiers & MOD_CTRL)
+                    moveCursorToFileStart();
+                else
+                    moveCursorToStart();
+                selectionUpdate();
+            }
+            else
+            {
+                selectionClear();
+                if (event.modifiers & MOD_CTRL)
+                    moveCursorToFileStart();
+                else
+                    moveCursorToStart();
+            }
             break;
 
         case END_KEY:
-            moveCursorToEnd();
+            if (event.modifiers & MOD_SHIFT)
+            {
+                selectionStart();
+                if (event.modifiers & MOD_CTRL)
+                    moveCursorToFileEnd();
+                else
+                    moveCursorToEnd();
+                selectionUpdate();
+            }
+            else
+            {
+                selectionClear();
+                if (event.modifiers & MOD_CTRL)
+                    moveCursorToFileEnd();
+                else
+                    moveCursorToEnd();
+            }
             break;
 
         case 127:
         case 8:
-            deleteChar();
+            if (selectionIsActive())
+                selectionDelete();
+            else
+                deleteChar();
             break;
 
         case DELETE_KEY:
-            deleteForward();
+            if (selectionIsActive())
+                selectionDelete();
+            else
+                deleteForward();
             break;
 
         default:
-            if (key >= 32 && key <= 126)
+            if (isPrintableInput(key, event.modifiers))
             {
+                if (selectionIsActive())
+                    selectionDelete();
                 if (!handleSmartCharacter((char)key))
                     insertChar((char)key);
             }
@@ -1925,6 +2246,13 @@ if (pluginManager.active)
     }
     /* Update viewport after cursor movement */
     scrollEditor();
+
+    /* Update teamwork presence if collaborative session is active */
+    if (teamworkIsConnected())
+    {
+        teamworkUpdateLocalCursor(currentFile ? currentFile : "untitled", cursor.x, cursor.y);
+        teamworkUpdateLocalSelection(selection.active, selection.startX, selection.startY, selection.endX, selection.endY);
+    }
 
 }
 }
@@ -1956,6 +2284,11 @@ void editorShutdown(void)
     dapShutdown();
     remoteShutdown();
     marketplaceShutdown();
+    swarmShutdown();
+    teamworkShutdown();
+    planShutdown();
+    boostShutdown();
+    osShutdown();
 
     if (currentFile)
     {
@@ -1971,6 +2304,11 @@ const char *editorStatusMessage(void)
 
 void editorSetStatusMessage(const char *message)
 {
+    if (!message)
+    {
+        statusMessage[0] = '\0';
+        return;
+    }
     snprintf(statusMessage, sizeof(statusMessage), "%s", message);
 }
 void openGitView(
@@ -2001,7 +2339,17 @@ void openGitView(
     gitView.savedRowOffset = viewport.rowOffset;
     gitView.savedColOffset = viewport.colOffset;
     memset(&buffer, 0, sizeof(buffer));
+    if (currentFile)
+    {
+        free(currentFile);
+        currentFile = NULL;
+    }
     openFile(tempFile);
+    if (currentFile)
+    {
+        free(currentFile);
+        currentFile = NULL;
+    }
     if (!buffer.rows)
         bufferInit();
 }
@@ -2012,6 +2360,14 @@ void closeGitView(void)
         return;
 
     bufferFree();
+    if (currentFile)
+    {
+        free(currentFile);
+        currentFile = NULL;
+    }
+    if (gitView.originalFile[0] != '\0')
+        currentFile = strdup(gitView.originalFile);
+
     if (gitView.savedBuffer.rows)
     {
         buffer = gitView.savedBuffer;
@@ -2214,10 +2570,17 @@ void drawThemeMaker(void)
     putchar('+');
 
     row++;
+    int nameWidth = panelWidth - 16;
+    if (nameWidth < 1)
+        nameWidth = 1;
+    printf("\033[%d;%dH|", row, left + 1);
+    if (themeMakerMenu.selected == 0)
+        printf("\033[7m");
     printf("\033[%d;%dHTheme name: %-*.*s",
-           row++, left + 3,
-           panelWidth - 16, panelWidth - 16,
+           row, left + 3,
+           nameWidth, nameWidth,
            themeMakerMenu.name);
+    printf("\033[0m\033[%d;%dH|", row++, left + panelWidth);
 
     for (int i = 0; i < THEME_MAKER_COLOR_COUNT; i++)
     {
@@ -2265,16 +2628,29 @@ void drawThemeMaker(void)
     printf("%s}", themeColor(HL_NORMAL));
     printf("\033[0m");
 
+    int helpWidth = panelWidth - 6;
+    if (helpWidth < 1)
+        helpWidth = 1;
+
     row++;
     printf("\033[%d;%dH%-*.*s",
            row++, left + 3,
-           panelWidth - 6, panelWidth - 6,
+           helpWidth, helpWidth,
            "Up/Down: Select  Left/Right: Adjust color");
 
     printf("\033[%d;%dH%-*.*s",
            row++, left + 3,
-           panelWidth - 6, panelWidth - 6,
+           helpWidth, helpWidth,
            "Ctrl+S: Save  Ctrl+R: Reset  Esc: Cancel");
+
+    const char *statusMsg = editorStatusMessage();
+    if (statusMsg && statusMsg[0] != '\0')
+    {
+        printf("\033[%d;%dH\033[1;33m%-*.*s\033[0m",
+               row++, left + 3,
+               helpWidth, helpWidth,
+               statusMsg);
+    }
 
     if (rows > 0 && row > rows)
         printf("\033[%d;1H", rows);
@@ -2289,7 +2665,9 @@ void drawThemeMaker(void)
 void openThemeManager(void)
 {
     themeManagerMenu.active = 1;
-    themeManagerMenu.selected = 0;
+    themeManagerMenu.selected = themeCurrentIndex();
+    if (themeManagerMenu.selected < 0)
+        themeManagerMenu.selected = 0;
     themeManagerMenu.confirmDelete = 0;
     themeManagerMenu.pathPromptActive = 0;
     themeManagerMenu.exportMode = 0;
@@ -2308,90 +2686,142 @@ void closeThemeManager(void)
 
 void drawThemeManager(void)
 {
-    int width = 60;
-    int height = 14;
-    int startX = (viewport.screenCols - width) / 2;
-    int startY = (viewport.screenRows - height) / 2;
+    int width = 64;
+    if (viewport.screenCols > 0 && width > viewport.screenCols)
+        width = viewport.screenCols;
+    if (width < 20)
+        width = 20;
+    int innerWidth = width - 4;
 
-    size_t count = themeCustomCount();
+    int height = 16;
+    if (viewport.screenRows > 0 && height > viewport.screenRows)
+        height = viewport.screenRows;
+
+    int startX = (viewport.screenCols - width) / 2 + 1;
+    int startY = (viewport.screenRows - height) / 2 + 1;
+    if (startX < 1) startX = 1;
+    if (startY < 1) startY = 1;
+
+    size_t customCount = themeCustomCount();
+    int totalThemes = 10 + (int)customCount;
 
     printf("\033[2J\033[H");
-    printf("\033[%d;%dH", startY, startX);
-    printf("\033[1;36m+----------------------------------------------------------+\033[0m");
+    printf("\033[%d;%dH\033[1;36m+", startY, startX);
+    for (int i = 0; i < width - 2; i++) putchar('-');
+    printf("+\033[0m");
 
-    printf("\033[%d;%dH", startY + 1, startX);
-    printf("\033[1;36m|                  CUSTOM THEME MANAGER                   |\033[0m");
+    const char *title = "THEME MANAGER";
+    int titlePad = (width - 2 - (int)strlen(title)) / 2;
+    if (titlePad < 0) titlePad = 0;
+    printf("\033[%d;%dH\033[1;36m|%*s%.*s%*s|\033[0m",
+           startY + 1, startX,
+           titlePad, "",
+           width - 2, title,
+           (width - 2 - titlePad - (int)strlen(title)) > 0 ? (width - 2 - titlePad - (int)strlen(title)) : 0, "");
 
-    printf("\033[%d;%dH", startY + 2, startX);
-    printf("\033[1;36m+----------------------------------------------------------+\033[0m");
+    printf("\033[%d;%dH\033[1;36m+", startY + 2, startX);
+    for (int i = 0; i < width - 2; i++) putchar('-');
+    printf("+\033[0m");
 
-    printf("\033[%d;%dH", startY + 3, startX);
-    printf("| Current theme: %-42.42s |", themeCurrentName());
+    char curBuf[128];
+    snprintf(curBuf, sizeof(curBuf), "Current theme: %s", themeCurrentName());
+    printf("\033[%d;%dH| %-*.*s |", startY + 3, startX, innerWidth, innerWidth, curBuf);
 
-    if (count == 0)
+    printf("\033[%d;%dH|%*s|", startY + 4, startX, width - 2, "");
+
+    /* Show window of 7 themes centered around selected */
+    int maxVisible = 7;
+    int scrollOffset = 0;
+    if (themeManagerMenu.selected >= maxVisible)
     {
-        printf("\033[%d;%dH", startY + 5, startX + 3);
-        printf("No custom themes saved yet.");
-        printf("\033[%d;%dH", startY + 7, startX + 3);
-        printf("Use Alt+3 to create one in Theme Maker.");
+        scrollOffset = themeManagerMenu.selected - maxVisible + 1;
     }
-    else
-    {
-        int visible = (count < 5) ? (int)count : 5;
+    if (scrollOffset + maxVisible > totalThemes)
+        scrollOffset = (totalThemes > maxVisible) ? totalThemes - maxVisible : 0;
 
-        for (int i = 0; i < visible; i++)
+    int displayCount = (totalThemes - scrollOffset < maxVisible) ? totalThemes - scrollOffset : maxVisible;
+
+    for (int i = 0; i < displayCount; i++)
+    {
+        int themeIdx = scrollOffset + i;
+        const char *name = NULL;
+        int isCustom = 0;
+        if (themeIdx < 10)
         {
-            size_t index = (size_t)i;
-            const char *name = themeCustomName(index);
-            int active = name &&
-                         strcmp(name, themeCurrentName()) == 0;
-
-            printf("\033[%d;%dH", startY + 5 + i, startX + 3);
-
-            if ((int)index == themeManagerMenu.selected)
-                printf("\033[7m");
-
-            printf("%c %-36.36s %s",
-                   ((int)index == themeManagerMenu.selected) ? '>' : ' ',
-                   name ? name : "(invalid)",
-                   active ? "[ACTIVE]" : "");
-
-            printf("\033[0m");
+            name = themeBuiltinName((size_t)themeIdx);
         }
+        else
+        {
+            name = themeCustomName((size_t)(themeIdx - 10));
+            isCustom = 1;
+        }
+
+        int active = (name && strcmp(name, themeCurrentName()) == 0);
+        int isSelected = (themeIdx == themeManagerMenu.selected);
+
+        printf("\033[%d;%dH| ", startY + 5 + i, startX);
+        if (isSelected)
+            printf("\033[7m");
+
+        char displayBuf[64];
+        snprintf(displayBuf, sizeof(displayBuf), "%c %-28.28s %-10.10s %s",
+                 isSelected ? '>' : ' ',
+                 name ? name : "unknown",
+                 isCustom ? "[Custom]" : "[Built-in]",
+                 active ? "[ACTIVE]" : "");
+
+        printf("%-*.*s\033[0m |", innerWidth, innerWidth, displayBuf);
     }
 
-    printf("\033[%d;%dH", startY + 11, startX);
-    printf("\033[1;36m+----------------------------------------------------------+\033[0m");
+    for (int i = displayCount; i < maxVisible; i++)
+    {
+        printf("\033[%d;%dH| %-*s |", startY + 5 + i, startX, innerWidth, "");
+    }
+
+    printf("\033[%d;%dH\033[1;36m+", startY + 12, startX);
+    for (int i = 0; i < width - 2; i++) putchar('-');
+    printf("+\033[0m");
 
     if (themeManagerMenu.pathPromptActive)
     {
-        printf("\033[%d;%dH", startY + 10, startX);
-        printf("| %s: %-48.48s |",
-               themeManagerMenu.exportMode
-                   ? "Export path"
-                   : "Import path",
-               themeManagerMenu.path);
+        char promptBuf[600];
+        snprintf(promptBuf, sizeof(promptBuf), "%s: %s",
+                 themeManagerMenu.exportMode ? "Export path" : "Import path",
+                 themeManagerMenu.path);
+        printf("\033[%d;%dH| %-*.*s |", startY + 13, startX, innerWidth, innerWidth, promptBuf);
     }
     else if (themeManagerMenu.message[0] != '\0')
     {
-        printf("\033[%d;%dH", startY + 10, startX + 2);
-        printf("\033[1;33m%-56.56s\033[0m",
-               themeManagerMenu.message);
+        printf("\033[%d;%dH| \033[1;33m%-*.*s\033[0m |",
+               startY + 13, startX, innerWidth, innerWidth, themeManagerMenu.message);
     }
-
-    printf("\033[%d;%dH", startY + 12, startX);
-
-    if (themeManagerMenu.confirmDelete && count > 0 &&
-        (size_t)themeManagerMenu.selected < count)
+    else if (themeManagerMenu.confirmDelete)
     {
-        printf("Delete '%s'? Y: confirm  N/Esc: cancel",
-               themeCustomName((size_t)themeManagerMenu.selected));
+        printf("\033[%d;%dH| \033[1;31m%-*.*s\033[0m |",
+               startY + 13, startX, innerWidth, innerWidth,
+               "Delete theme? Y: confirm  N/Esc: cancel");
     }
     else
     {
-        printf("Up/Down: select Enter: activate M: modify D: delete I: import E: export");
+        printf("\033[%d;%dH| %-*.*s |",
+               startY + 13, startX, innerWidth, innerWidth,
+               "Up/Down: nav  Enter: use  D: del  I: imp  E: exp");
     }
 
-    printf("\033[%d;%dH", startY + 13, startX);
-    printf("\033[1;36m+----------------------------------------------------------+\033[0m");
+    printf("\033[%d;%dH\033[1;36m+", startY + 14, startX);
+    for (int i = 0; i < width - 2; i++) putchar('-');
+    printf("+\033[0m");
+
+    if (themeManagerMenu.pathPromptActive)
+    {
+        int prefixLen = (int)strlen(themeManagerMenu.exportMode ? "Export path: " : "Import path: ");
+        int cursorCol = startX + 2 + prefixLen + themeManagerMenu.pathLength;
+        if (cursorCol > startX + width - 2)
+            cursorCol = startX + width - 2;
+        printf("\033[%d;%dH\033[?25h", startY + 13, cursorCol);
+    }
+    else
+    {
+        printf("\033[?25l");
+    }
 }

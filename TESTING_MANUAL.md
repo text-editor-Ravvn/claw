@@ -38,12 +38,15 @@ make clean
 # Compile release binary
 make
 
-# Or compile with AddressSanitizer & UndefinedBehaviorSanitizer
+# Compile with custom debug and AddressSanitizer flags (CPPFLAGS preserved automatically)
+make debug CFLAGS="-g -O1 -fsanitize=address -fno-omit-frame-pointer"
+
+# Or compile with full AddressSanitizer & UndefinedBehaviorSanitizer
 make asan
 ```
 
 ### Expected Output
-- Compiles `claw` without any warnings or errors.
+- Compiles `claw` without any warnings or errors. Mandatory include paths (`-Iinclude -D_POSIX_C_SOURCE=200809L`) are guaranteed via `CPPFLAGS`.
 - Output binary `./claw` is created in current directory.
 
 ---
@@ -67,10 +70,26 @@ make asan
 4. **Test Matching Delimiter Jump**:
    - Move cursor over `{` or `(` and press `Alt+]`.
    - *What it does*: Instantly jumps the cursor to the matching closing delimiter `}` or `)`.
-5. **Save the File**:
+5. **Test Bracketed Paste (No Staircase Indentation)**:
+   - Copy a multiline Python/C block to the clipboard.
+   - Paste into the editor using `Ctrl+V` or terminal paste.
+   - *What it does*: Claw uses ANSI bracketed paste mode (`\033[?2004h`). Auto-indentation is suspended during paste ingestion, ensuring pasted code maintains exact source indentation without the cumulative staircase drift.
+7. **Test Interactive Text Selection & Extended Navigation**:
+   - Move cursor to column 0 on Line 1.
+   - Press `Shift+Right` multiple times to select characters, and `Shift+Down` / `Shift+Up` for multi-line selection.
+   - *What it does*: Highlights the selected span in high-contrast inverted video (`\033[7m`).
+   - Press `Shift+End`: Extends selection across the entire line.
+   - Type any character (e.g. `X`): Instantly replaces the entire selected span with `X`.
+   - Press `Ctrl+Z`: Restores the original text via transaction history undo.
+   - Press `Ctrl+A`: Selects all content across the entire buffer. Status bar confirms `All text selected`.
+   - Press `Backspace` or `Delete`: Deletes the entire selected range.
+   - Press `Ctrl+Z`: Restores the deleted text.
+   - Press `Esc`: Clears the active selection. Status bar confirms `Selection cleared`.
+   - Press `Ctrl+Right` / `Ctrl+Left` to jump by words, `PageDown` / `PageUp` to scroll by viewport height, and `Ctrl+End` / `Ctrl+Home` to jump to EOF / BOF.
+8. **Save the File**:
    - Press `Ctrl+S`.
    - *What it does*: Writes `test_edit.c` to disk. Status bar shows `Saved test_edit.c`.
-6. **Exit Claw**:
+9. **Exit Claw**:
    - Press `Ctrl+X`.
    - *Cleanup*: `rm -f test_edit.c`.
 
@@ -92,10 +111,10 @@ make asan
    - Press `Alt+D`.
    - *What it does*: Duplicates `Line Three` directly below.
 3. **Move Line Up**:
-   - Press `Shift+Up`.
+   - Press `Alt+Shift+Up`.
    - *What it does*: Swaps current line upward with `Line Two`.
 4. **Move Line Down**:
-   - Press `Shift+Down`.
+   - Press `Alt+Shift+Down`.
    - *What it does*: Swaps current line downward back to bottom.
 5. **Toggle Comment**:
    - Press `Alt+/`.
@@ -130,17 +149,23 @@ EOF
 ```
 
 ### Keystroke Steps
-1. **Interactive Search**:
+1. **Interactive Real-Time Search & Live Match Navigation**:
    - Press `Ctrl+F`. Status prompt shows `Search: `.
-   - Type: `total`.
-   - Press `Enter`.
-   - *What it does*: Highlights all 4 occurrences in inverse color and places cursor on match 1. Status shows `4 matches found`.
-2. **Cycle Search Matches**:
+   - Type: `tot`.
+   - *What it does*: Matches are refreshed dynamically on every keystroke. All occurrences on screen are highlighted in secondary cyan inverse video (`\033[30;46m`), while the active focused match is rendered in primary highlight (`\033[7m`).
+   - While still in the search prompt, press `Down Arrow` or `Ctrl+N`: Instantly navigates focus to the next match.
+   - Press `Up Arrow` or `Ctrl+P`: Navigates focus back to the previous match.
+   - Press `Enter`: Confirms the query and positions the cursor at the highlighted match. Status bar shows `4 matches found`.
+2. **Cycle Search Matches in Editor Mode**:
    - Press `Ctrl+N`. Moves to `Match 2/4`.
    - Press `Ctrl+N`. Moves to `Match 3/4`.
    - Press `Ctrl+P`. Moves back to `Match 2/4`.
-   - Press `Esc`. Clears search highlights.
-3. **Search for Operators/Symbols**:
+   - Press `Esc`. Clears search highlights. Status bar confirms `Matches cleared`.
+3. **Search for Substrings & Operators/Symbols**:
+   - Press `Ctrl+F`.
+   - Type: `al`.
+   - Press `Enter`.
+   - *What it does*: Standard substring matching correctly finds `al` inside both `calculate` and `total` (not artificially rejected by boundary filters).
    - Press `Ctrl+F`.
    - Type: `+`.
    - Press `Enter`.
@@ -303,8 +328,8 @@ EOF
    - Press `Alt+E`.
    - *What it does*: Opens full-screen File Explorer showing directories `[DIR]` and files `[FILE]` with byte sizes. Cursor sits directly on `>` indicator.
    - Press `Arrow Down` to select `include` `[DIR]`.
-   - Press `Enter`.
-   - *What it does*: Enters `include/` directory.
+   - Press `Enter` or `Arrow Right`.
+   - *What it does*: Enters `include/` directory (Right Arrow seamlessly navigates into subdirectories).
    - Press `Backspace` or `Arrow Left`.
    - *What it does*: Returns to parent directory.
    - Press `Esc`.
@@ -412,7 +437,10 @@ EOF
    - Press `Alt+Enter`.
    - *What it does*: Opens Code Actions menu suggesting quick-fixes and refactorings.
    - Press `Esc` to close.
-6. **Exit**:
+6. **Document Diagnostics**:
+   - Press `Alt+0`.
+   - *What it does*: Displays active document diagnostics count in the status bar.
+7. **Exit**:
    - Press `Ctrl+X`.
 
 ---
@@ -542,7 +570,10 @@ EOF
    - Press `Esc` to close.
 3. **Open Theme Manager**:
    - Press `Alt+4`.
-   - *What it does*: Displays custom theme manager. Allows importing custom themes (`i`), exporting (`e`), activating (`Enter`), or deleting (`d`).
+   - *What it does*: Displays interactive theme manager listing all 10 built-in themes (Default, Monokai, Solarized Dark/Light, Dracula, Nord, Gruvbox, One Dark, Tokyo Night, GitHub Dark) and custom user themes.
+   - Use `Up` / `Down` arrow keys to cycle the highlighted selection cursor `>`.
+   - Press `Enter` to immediately apply and activate the highlighted theme (status bar confirms `Activated theme: <name>`).
+   - For custom themes, press `i` to import, `e` to export, or `d` to delete.
    - Press `Esc` to close.
 4. **Exit**:
    - Press `Ctrl+X`.
@@ -606,7 +637,15 @@ EOF
 
 ---
 
-## Module 19: Full Automated Test Suites
+## Module 19: Full Automated Test Suites & Phases 14–18 Modals
+
+### Phases 14–18 Interactive Shortcuts
+- `Alt+Shift+W`: Swarm Intelligence Dashboard modal (`Esc` to close)
+- `Alt+Shift+C`: Teamwork Collaboration & Chat modal (`Esc` to close)
+- `Alt+Shift+P`: Project Planning & Roadmap Goal Dashboard (`Esc` to close)
+- `Alt+Shift+B`: Toggle Turbo Boost Engine on/off
+- `Alt+Shift+T`: Turbo Boost Performance Telemetry HUD (`Esc` to close)
+- `Alt+Shift+O`: ClawOS Platform Convergence Dashboard (`Esc` to close)
 
 ### Direct Shell Command
 ```bash
@@ -614,7 +653,7 @@ make test
 ```
 
 ### Expected Output
-Executes all 14 test suites and reports 100% completion:
+Executes all 20 automated test suites (verified under both standard `CFLAGS` and `make asan` / `-fsanitize=address,undefined`) and reports 100% completion:
 ```
 [1/5] Testing Buffer Manager (Multi-Buffer)... PASSED.
 [2/5] Testing Split-Screen Layout (Panes)... PASSED.
@@ -628,5 +667,10 @@ ALL PHASE 10 TESTS COMPLETED & PASSED! (Syntax Highlighting & Themes)
 ALL PHASE 11 TESTS COMPLETED & PASSED! (LSP Services)
 ALL PHASE 12 TESTS COMPLETED & PASSED! (DAP, Remote, Templates)
 ALL PHASE 13 TESTS COMPLETED & PASSED! (Marketplace & Security)
-ALL BUG FIX TESTS PASSED! (Search Loops, Gutter, Smart Backspace, Comments)
+ALL PHASE 14 TESTS COMPLETED & PASSED! (Swarm Intelligence)
+ALL PHASE 15 TESTS COMPLETED & PASSED! (Teamwork & Multi-Cursor)
+ALL PHASE 16 TESTS COMPLETED & PASSED! (Project Planning & Goals)
+ALL PHASE 17 TESTS COMPLETED & PASSED! (Turbo Boost Engine)
+ALL PHASE 18 TESTS COMPLETED & PASSED! (ClawOS Convergence)
+ALL BUG FIX TESTS PASSED! (21/21 Regression Tests)
 ```

@@ -3,6 +3,17 @@
 #include <string.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <sys/stat.h>
+
+#ifndef S_ISDIR
+#ifdef _S_IFDIR
+#define S_ISDIR(mode) (((mode) & _S_IFDIR) == _S_IFDIR)
+#elif defined(S_IFDIR)
+#define S_ISDIR(mode) (((mode) & S_IFMT) == S_IFDIR)
+#else
+#define S_ISDIR(mode) (((mode) & 0040000) == 0040000)
+#endif
+#endif
 
 #include "file_switcher.h"
 #include "recent.h"
@@ -76,6 +87,46 @@ void fileSwitcherFilter(void)
     }
 }
 
+static void scanDirectoryRecursive(const char *dirPath, int depth)
+{
+    if (!dirPath || depth > 8 || fileSwitcherState.allCount >= SWITCHER_MAX_ITEMS)
+        return;
+
+    DIR *dir = opendir(dirPath);
+    if (!dir)
+        return;
+
+    size_t dirLen = strlen(dirPath);
+    int hasTrailingSep = (dirLen > 0 && (dirPath[dirLen - 1] == '/' || dirPath[dirLen - 1] == '\\'));
+
+    struct dirent *d;
+    while ((d = readdir(dir)) != NULL)
+    {
+        if (d->d_name[0] == '.')
+            continue;
+
+        char filePath[SWITCHER_PATH_MAX];
+        snprintf(filePath, sizeof(filePath), hasTrailingSep ? "%s%s" : "%s/%s", dirPath, d->d_name);
+
+        struct stat st;
+        if (stat(filePath, &st) == 0)
+        {
+            if (S_ISDIR(st.st_mode))
+            {
+                scanDirectoryRecursive(filePath, depth + 1);
+            }
+            else
+            {
+                addCandidate(filePath);
+            }
+        }
+
+        if (fileSwitcherState.allCount >= SWITCHER_MAX_ITEMS)
+            break;
+    }
+    closedir(dir);
+}
+
 void fileSwitcherOpen(void)
 {
     fileSwitcherState.active = 1;
@@ -97,26 +148,9 @@ void fileSwitcherOpen(void)
         addCandidate(recentGetFile(i));
     }
 
-    /* 3. Add workspace files from root */
+    /* 3. Add workspace files recursively from root */
     const char *wsRoot = workspaceIsActive() ? workspaceGetRoot() : ".";
-    DIR *dir = opendir(wsRoot);
-    if (dir)
-    {
-        struct dirent *d;
-        while ((d = readdir(dir)) != NULL)
-        {
-            if (d->d_name[0] == '.')
-                continue;
-
-            char filePath[SWITCHER_PATH_MAX];
-            snprintf(filePath, sizeof(filePath), "%s/%s", wsRoot, d->d_name);
-            addCandidate(filePath);
-
-            if (fileSwitcherState.allCount >= SWITCHER_MAX_ITEMS)
-                break;
-        }
-        closedir(dir);
-    }
+    scanDirectoryRecursive(wsRoot, 0);
 
     fileSwitcherFilter();
 }

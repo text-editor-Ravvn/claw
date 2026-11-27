@@ -34,6 +34,11 @@
 #include "templates.h"
 #include "marketplace.h"
 #include "package.h"
+#include "swarm.h"
+#include "teamwork.h"
+#include "plan.h"
+#include "boost.h"
+#include "os.h"
 
 extern char *currentFile;
 extern Buffer buffer;
@@ -50,7 +55,7 @@ void commandExecute(int action)
                 break;
             }
 
-            static char statusBuf[128];
+            static char statusBuf[1024];
 
             if (saveFile(currentFile))
 {
@@ -125,7 +130,10 @@ case CMD_GIT_RESTORE:
     {
         if (openFile(currentFile))
         {
-            static char msg[256];
+            bufferManagerSyncFromGlobal();
+            highlightInit();
+            selectionClear();
+            static char msg[1024];
 
             snprintf(
                 msg,
@@ -401,9 +409,17 @@ case CMD_PLUGIN_RELOAD:
             int next = bookmarkNext(cursor.y);
             if (next >= 0)
             {
+                if (buffer.numRows <= 0)
+                    next = 0;
+                else if (next >= buffer.numRows)
+                    next = buffer.numRows - 1;
                 cursor.y = next;
                 cursor.x = 0;
-                viewport.rowOffset = cursor.y - (viewport.screenRows / 2);
+                selectionClear();
+                int viewH = splitIsActive()
+                    ? splitLayout.panes[splitLayout.activePane].height
+                    : viewport.screenRows;
+                viewport.rowOffset = cursor.y - (viewH / 2);
                 if (viewport.rowOffset < 0)
                     viewport.rowOffset = 0;
                 scrollEditor();
@@ -423,9 +439,17 @@ case CMD_PLUGIN_RELOAD:
             int prev = bookmarkPrev(cursor.y);
             if (prev >= 0)
             {
+                if (buffer.numRows <= 0)
+                    prev = 0;
+                else if (prev >= buffer.numRows)
+                    prev = buffer.numRows - 1;
                 cursor.y = prev;
                 cursor.x = 0;
-                viewport.rowOffset = cursor.y - (viewport.screenRows / 2);
+                selectionClear();
+                int viewH = splitIsActive()
+                    ? splitLayout.panes[splitLayout.activePane].height
+                    : viewport.screenRows;
+                viewport.rowOffset = cursor.y - (viewH / 2);
                 if (viewport.rowOffset < 0)
                     viewport.rowOffset = 0;
                 scrollEditor();
@@ -634,6 +658,8 @@ case CMD_PLUGIN_RELOAD:
             case CMD_BUFFER_NEXT:
                 if (bufferManagerNext())
                 {
+                    selectionClear();
+                    clearSearchResults();
                     if (splitIsActive())
                     {
                         splitLayout.panes[splitLayout.activePane].bufferIndex = bufferManagerActiveIndex();
@@ -649,6 +675,8 @@ case CMD_PLUGIN_RELOAD:
             case CMD_BUFFER_PREV:
                 if (bufferManagerPrev())
                 {
+                    selectionClear();
+                    clearSearchResults();
                     if (splitIsActive())
                     {
                         splitLayout.panes[splitLayout.activePane].bufferIndex = bufferManagerActiveIndex();
@@ -695,6 +723,8 @@ case CMD_PLUGIN_RELOAD:
                 if (target < bufferManagerCount())
                 {
                     bufferManagerSwitchTo(target);
+                    selectionClear();
+                    clearSearchResults();
                     if (splitIsActive())
                     {
                         splitLayout.panes[splitLayout.activePane].bufferIndex = target;
@@ -714,6 +744,11 @@ case CMD_PLUGIN_RELOAD:
                 break;
 
             case CMD_GIT_DIFF:
+                if (!currentFile)
+                {
+                    editorSetStatusMessage("No active file for diff");
+                    break;
+                }
                 gitDiffViewerOpen(currentFile, 0);
                 break;
 
@@ -766,7 +801,14 @@ case CMD_PLUGIN_RELOAD:
             /* Phase 12 — Advanced Platform Services Commands */
             case CMD_DAP_START_CONTINUE:
                 if (dapGetState() == DAP_STATE_STOPPED)
+                {
+                    if (!currentFile)
+                    {
+                        editorSetStatusMessage("No active file to debug");
+                        break;
+                    }
                     dapStartSession(currentFile, NULL);
+                }
                 else
                     dapContinue();
                 break;
@@ -780,7 +822,7 @@ case CMD_PLUGIN_RELOAD:
                 break;
 
             case CMD_DAP_BREAKPOINT_TOGGLE:
-                if (currentFile && cursor.y >= 0)
+                if (currentFile && cursor.y >= 0 && cursor.y < buffer.numRows)
                     dapToggleBreakpoint(currentFile, cursor.y + 1);
                 else
                     editorSetStatusMessage("No active file for breakpoint");
@@ -814,6 +856,96 @@ case CMD_PLUGIN_RELOAD:
             case CMD_MARKETPLACE:
             case CMD_PACKAGE_MANAGER:
                 marketplaceOpen();
+                break;
+
+            /* Phase 14 — Swarm Intelligence Commands */
+            case CMD_SWARM_DASHBOARD:
+            case CMD_SWARM_TASK_DISPATCH:
+                swarmDashboardOpen();
+                break;
+
+            /* Phase 15 — Teamwork & Collaboration Commands */
+            case CMD_TEAMWORK_CHAT:
+            case CMD_TEAMWORK_PEERS:
+                teamworkModalOpen();
+                break;
+            case CMD_TEAMWORK_TOGGLE:
+                if (teamworkIsConnected()) {
+                    teamworkDisconnect();
+                    editorSetStatusMessage("Teamwork disconnected");
+                } else {
+                    teamworkConnect("Claw-Swarm-DevRoom", "TeamLead");
+                    editorSetStatusMessage("Teamwork connected to room");
+                }
+                break;
+
+            /* Phase 16 — Project Planning & Goal Commands */
+            case CMD_PLAN_DASHBOARD:
+            case CMD_GOAL_TOGGLE:
+                planDashboardOpen();
+                break;
+
+            /* Phase 17 — Turbo Boost Performance Commands */
+            case CMD_BOOST_TOGGLE:
+            {
+                int b = boostToggle();
+                char msg[64];
+                snprintf(msg, sizeof(msg), "Turbo Boost: %s", b ? "ENABLED" : "DISABLED");
+                editorSetStatusMessage(msg);
+                break;
+            }
+            case CMD_BOOST_DASHBOARD:
+                boostDashboardOpen();
+                break;
+
+            /* Phase 18 — ClawOS System Diagnostics Commands */
+            case CMD_OS_SYSTEM_INFO:
+                osDashboardOpen();
+                break;
+
+            /* Clipboard & Page/File Navigation Commands */
+            case CMD_COPY:
+                clipboardCopy();
+                break;
+
+            case CMD_CUT:
+                clipboardCut();
+                break;
+
+            case CMD_PASTE:
+                clipboardPaste();
+                break;
+
+            case CMD_PAGE_UP:
+            {
+                int pageH = splitIsActive()
+                    ? splitLayout.panes[splitLayout.activePane].height
+                    : (viewport.screenRows > 2 ? viewport.screenRows - 2 : 1);
+                if (pageH < 1) pageH = 1;
+                selectionClear();
+                moveCursorPageUp(pageH);
+                break;
+            }
+
+            case CMD_PAGE_DOWN:
+            {
+                int pageH = splitIsActive()
+                    ? splitLayout.panes[splitLayout.activePane].height
+                    : (viewport.screenRows > 2 ? viewport.screenRows - 2 : 1);
+                if (pageH < 1) pageH = 1;
+                selectionClear();
+                moveCursorPageDown(pageH);
+                break;
+            }
+
+            case CMD_FILE_START:
+                selectionClear();
+                moveCursorToFileStart();
+                break;
+
+            case CMD_FILE_END:
+                selectionClear();
+                moveCursorToFileEnd();
                 break;
 
         default:

@@ -1,6 +1,8 @@
 #ifndef VIEWPORT_H
 #define VIEWPORT_H
 
+#include "buffer.h"
+
 typedef struct
 {
     int screenRows;
@@ -21,4 +23,7 @@ void viewportInit(void);
 void scrollEditor(void);
 
 void viewportUpdateSize(void);
+
+/* Convert a raw byte offset in row to its 0-based visual display column. */
+int viewportVisualCol(const Row *row, int byteCol);
 #endif

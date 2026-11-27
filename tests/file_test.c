@@ -15,8 +15,10 @@ int main(void)
 	const char source[] = "first\nsecond\0byte";
 	FILE *file = fopen(filename, "wb");
 	assert(file != NULL);
-	assert(fwrite(source, 1, sizeof(source) - 1, file) == sizeof(source) - 1);
-	assert(fclose(file) == 0);
+	size_t written = fwrite(source, 1, sizeof(source) - 1, file);
+	assert(written == sizeof(source) - 1);
+	int closeRes1 = fclose(file);
+	assert(closeRes1 == 0);
 
 	assert(openFile(filename) == 1);
 	assert(buffer.numRows == 2);
@@ -30,8 +32,10 @@ int main(void)
 	file = fopen(filename, "rb");
 	assert(file != NULL);
 	char saved[sizeof(source)] = {0};
-	assert(fread(saved, 1, sizeof(saved) - 1, file) == sizeof(saved) - 1);
-	assert(fclose(file) == 0);
+	size_t bytesRead = fread(saved, 1, sizeof(saved) - 1, file);
+	assert(bytesRead == sizeof(saved) - 1);
+	int closeRes2 = fclose(file);
+	assert(closeRes2 == 0);
 	assert(memcmp(saved, source, sizeof(source) - 1) == 0);
 
 	remove(filename);

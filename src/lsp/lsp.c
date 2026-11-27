@@ -27,6 +27,43 @@ static int diagnosticCount = 0;
 
 /* --- Protocol Framing & Formatting --- */
 
+static int lspEscapeJsonString(const char *src, char *dst, size_t dstSize)
+{
+    if (!src || !dst || dstSize == 0)
+        return 0;
+    size_t j = 0;
+    for (size_t i = 0; src[i] != '\0'; i++)
+    {
+        unsigned char c = (unsigned char)src[i];
+        const char *esc = NULL;
+        if (c == '"') esc = "\\\"";
+        else if (c == '\\') esc = "\\\\";
+        else if (c == '\n') esc = "\\n";
+        else if (c == '\r') esc = "\\r";
+        else if (c == '\t') esc = "\\t";
+
+        if (esc)
+        {
+            if (j + 2 >= dstSize) return 0;
+            dst[j++] = esc[0];
+            dst[j++] = esc[1];
+        }
+        else if (c < 0x20)
+        {
+            if (j + 6 >= dstSize) return 0;
+            snprintf(dst + j, dstSize - j, "\\u%04x", (unsigned int)c);
+            j += 6;
+        }
+        else
+        {
+            if (j + 1 >= dstSize) return 0;
+            dst[j++] = (char)c;
+        }
+    }
+    dst[j] = '\0';
+    return 1;
+}
+
 int lspFormatHeader(size_t bodyLength, char *out, size_t outSize)
 {
     if (!out || outSize == 0)
@@ -41,35 +78,46 @@ int lspParseHeader(const char *bufferText, size_t *outContentLen, size_t *outHea
     if (!bufferText)
         return 0;
 
-    const char *clStr = strstr(bufferText, "Content-Length:");
-    if (!clStr)
-        clStr = strstr(bufferText, "content-length:");
-    if (!clStr)
-        return 0;
-
-    clStr += strlen("Content-Length:");
-    while (*clStr == ' ' || *clStr == '\t')
-        clStr++;
-
-    long cl = strtol(clStr, NULL, 10);
-    if (cl <= 0)
-        return 0;
-
     const char *endOfHeaders = strstr(bufferText, "\r\n\r\n");
+    size_t sepLen = 4;
     if (!endOfHeaders)
     {
         endOfHeaders = strstr(bufferText, "\n\n");
+        sepLen = 2;
         if (!endOfHeaders)
             return 0;
-        if (outHeaderLen)
-            *outHeaderLen = (size_t)(endOfHeaders + 2 - bufferText);
-    }
-    else
-    {
-        if (outHeaderLen)
-            *outHeaderLen = (size_t)(endOfHeaders + 4 - bufferText);
     }
 
+    const char *line = bufferText;
+    long cl = -1;
+    while (line < endOfHeaders)
+    {
+        if (strncasecmp(line, "Content-Length:", 15) == 0)
+        {
+            const char *val = line + 15;
+            while (*val == ' ' || *val == '\t')
+                val++;
+            char *endPtr = NULL;
+            long parsed = strtol(val, &endPtr, 10);
+            if (endPtr != val && parsed > 0 &&
+                (*endPtr == '\r' || *endPtr == '\n' || *endPtr == ' ' || *endPtr == '\t'))
+            {
+                cl = parsed;
+                break;
+            }
+            return 0;
+        }
+        const char *nl = strchr(line, '\n');
+        if (!nl || nl >= endOfHeaders)
+            break;
+        line = nl + 1;
+    }
+
+    if (cl <= 0)
+        return 0;
+
+    if (outHeaderLen)
+        *outHeaderLen = (size_t)(endOfHeaders + sepLen - bufferText);
     if (outContentLen)
         *outContentLen = (size_t)cl;
 
@@ -81,10 +129,14 @@ int lspFormatRequest(int id, const char *method, const char *paramsJson, char *o
     if (!method || !out || outSize == 0)
         return 0;
 
+    char escMethod[512];
+    if (!lspEscapeJsonString(method, escMethod, sizeof(escMethod)))
+        return 0;
+
     char body[4096];
     int bodyLen = snprintf(body, sizeof(body),
                           "{\"jsonrpc\":\"2.0\",\"id\":%d,\"method\":\"%s\",\"params\":%s}",
-                          id, method, paramsJson ? paramsJson : "{}");
+                          id, escMethod, paramsJson ? paramsJson : "{}");
     if (bodyLen <= 0 || (size_t)bodyLen >= sizeof(body))
         return 0;
 
@@ -102,10 +154,14 @@ int lspFormatNotification(const char *method, const char *paramsJson, char *out,
     if (!method || !out || outSize == 0)
         return 0;
 
+    char escMethod[512];
+    if (!lspEscapeJsonString(method, escMethod, sizeof(escMethod)))
+        return 0;
+
     char body[4096];
     int bodyLen = snprintf(body, sizeof(body),
                           "{\"jsonrpc\":\"2.0\",\"method\":\"%s\",\"params\":%s}",
-                          method, paramsJson ? paramsJson : "{}");
+                          escMethod, paramsJson ? paramsJson : "{}");
     if (bodyLen <= 0 || (size_t)bodyLen >= sizeof(body))
         return 0;
 
@@ -317,6 +373,15 @@ void lspClearAllDiagnostics(void)
     diagnosticCount = 0;
 }
 
+static int lspUriMatches(const char *diagUri, const char *targetUri)
+{
+    if (!diagUri || !targetUri)
+        return 0;
+    const char *a = (strncmp(diagUri, "file://", 7) == 0) ? diagUri + 7 : diagUri;
+    const char *b = (strncmp(targetUri, "file://", 7) == 0) ? targetUri + 7 : targetUri;
+    return strcmp(a, b) == 0;
+}
+
 int lspGetDiagnosticsForLine(const char *uri, int line, LspDiagnostic *outDiags, int maxDiags)
 {
     if (!uri || !outDiags || maxDiags <= 0)
@@ -325,8 +390,7 @@ int lspGetDiagnosticsForLine(const char *uri, int line, LspDiagnostic *outDiags,
     int found = 0;
     for (int i = 0; i < diagnosticCount && found < maxDiags; i++)
     {
-        if (diagnosticStore[i].line == line &&
-            (strcmp(diagnosticStore[i].uri, uri) == 0 || strstr(diagnosticStore[i].uri, uri) || strstr(uri, diagnosticStore[i].uri)))
+        if (diagnosticStore[i].line == line && lspUriMatches(diagnosticStore[i].uri, uri))
         {
             outDiags[found++] = diagnosticStore[i];
         }
@@ -342,8 +406,7 @@ int lspGutterStatus(const char *uri, int line)
     int highestSeverity = LSP_SEVERITY_NONE;
     for (int i = 0; i < diagnosticCount; i++)
     {
-        if (diagnosticStore[i].line == line &&
-            (strcmp(diagnosticStore[i].uri, uri) == 0 || strstr(diagnosticStore[i].uri, uri) || strstr(uri, diagnosticStore[i].uri)))
+        if (diagnosticStore[i].line == line && lspUriMatches(diagnosticStore[i].uri, uri))
         {
             if (highestSeverity == LSP_SEVERITY_NONE || diagnosticStore[i].severity < highestSeverity)
             {
@@ -362,7 +425,7 @@ int lspTotalDiagnosticsCount(const char *uri)
     int c = 0;
     for (int i = 0; i < diagnosticCount; i++)
     {
-        if (strcmp(diagnosticStore[i].uri, uri) == 0 || strstr(diagnosticStore[i].uri, uri) || strstr(uri, diagnosticStore[i].uri))
+        if (lspUriMatches(diagnosticStore[i].uri, uri))
             c++;
     }
     return c;
@@ -375,8 +438,7 @@ const LspDiagnostic *lspGetFirstDiagnosticAt(const char *uri, int line)
 
     for (int i = 0; i < diagnosticCount; i++)
     {
-        if (diagnosticStore[i].line == line &&
-            (strcmp(diagnosticStore[i].uri, uri) == 0 || strstr(diagnosticStore[i].uri, uri) || strstr(uri, diagnosticStore[i].uri)))
+        if (diagnosticStore[i].line == line && lspUriMatches(diagnosticStore[i].uri, uri))
         {
             return &diagnosticStore[i];
         }
@@ -885,6 +947,7 @@ int lspApplyCodeAction(int index)
                 row->size--;
                 row->chars[row->size] = '\0';
             }
+            buffer.modified = 1;
             editorSetStatusMessage("Trimmed trailing whitespace");
             return 1;
         }

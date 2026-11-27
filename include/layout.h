@@ -13,6 +13,7 @@ typedef struct
 extern LayoutState layoutState;
 
 void layoutInit(void);
+int layoutIsStatusBarVisible(void);
 
 void layoutToggleLineNumbers(void);
 void layoutToggleStatusBar(void);

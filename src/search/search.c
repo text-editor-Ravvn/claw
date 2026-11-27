@@ -2,51 +2,77 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <limits.h>
 
 #include "search.h"
 #include "editor.h"
 #include "buffer.h"
 #include "cursor.h"
+#include "history.h"
 #include "viewport.h"
 #include "plugin_api.h"
 
 extern Buffer buffer;
 extern Cursor cursor;
 
-static int isWordCharacter(unsigned char c)
-{
-    return isalnum(c) || c == '_';
-}
-
-static int isWholeWordMatch(
-    const char *line,
-    const char *match,
-    size_t queryLength)
-{
-    if (!line || !match || queryLength == 0)
-        return 0;
-
-    int leftBoundary = 1;
-    if (isWordCharacter((unsigned char)match[0]))
-    {
-        leftBoundary = (match == line) || !isWordCharacter((unsigned char)match[-1]);
-    }
-
-    int rightBoundary = 1;
-    if (isWordCharacter((unsigned char)match[queryLength - 1]))
-    {
-        rightBoundary = (match[queryLength] == '\0') || !isWordCharacter((unsigned char)match[queryLength]);
-    }
-
-    return leftBoundary && rightBoundary;
-}
-
 SearchState searchState = {0};
+
+static const char *findBytes(
+    const char *haystack,
+    size_t hayLen,
+    const char *needle,
+    size_t needleLen)
+{
+    if (!haystack || !needle || needleLen == 0 || hayLen < needleLen)
+        return NULL;
+
+    size_t limit = hayLen - needleLen;
+    for (size_t i = 0; i <= limit; i++)
+    {
+        if (haystack[i] == needle[0] &&
+            memcmp(haystack + i, needle, needleLen) == 0)
+        {
+            return haystack + i;
+        }
+    }
+    return NULL;
+}
+
+static void clampCursorToBuffer(void)
+{
+    if (buffer.numRows <= 0 || !buffer.rows)
+    {
+        cursor.y = 0;
+        cursor.x = 0;
+        return;
+    }
+    if (cursor.y < 0)
+        cursor.y = 0;
+    if (cursor.y >= buffer.numRows)
+        cursor.y = buffer.numRows - 1;
+    if (cursor.x < 0)
+        cursor.x = 0;
+    if (cursor.x > buffer.rows[cursor.y].size)
+        cursor.x = buffer.rows[cursor.y].size;
+}
+
+static void recordReplaceUndo(
+    int row,
+    int col,
+    const char *oldBytes,
+    int oldLen,
+    const char *newBytes,
+    int newLen)
+{
+    for (int i = oldLen - 1; i >= 0; i--)
+        historyPushDelete(row, col + i, oldBytes[i]);
+    for (int i = 0; i < newLen; i++)
+        historyPushInsert(row, col + i, newBytes[i]);
+}
 
 void clearSearchResults(void)
 {
     searchState.active = 0;
-
     searchState.replaceMode = 0;
 
     searchState.length = 0;
@@ -61,24 +87,20 @@ void clearSearchResults(void)
 
 void openSearchPrompt(void)
 {
-    pluginTriggerEvent(
-        PLUGIN_EVENT_SEARCH
-    );
+    pluginTriggerEvent(PLUGIN_EVENT_SEARCH);
 
     searchState.active = 1;
     searchState.replaceMode = 0;
 
-    searchState.length = 0;
-    searchState.query[0] = '\0';
+    if (searchState.length <= 0 && searchState.query[0] != '\0')
+        searchState.length = (int)strlen(searchState.query);
 }
 
 void openReplacePrompt(void)
 {
     if (searchState.matchCount == 0)
     {
-        editorSetStatusMessage(
-            "Search something first"
-        );
+        editorSetStatusMessage("Search something first");
         return;
     }
 
@@ -97,85 +119,79 @@ void closeSearchPrompt(void)
     searchState.active = 0;
 }
 
-void performSearch(void)
+static void scanMatches(void)
 {
     searchState.matchCount = 0;
     searchState.currentMatch = 0;
 
-    if (searchState.length == 0)
+    if (searchState.length <= 0 || !buffer.rows || buffer.numRows <= 0)
         return;
 
-    for (int row = 0;
-         row < buffer.numRows;
-         row++)
+    size_t qLen = (size_t)searchState.length;
+
+    for (int row = 0; row < buffer.numRows; row++)
     {
-        if (!buffer.rows || !buffer.rows[row].chars)
+        Row *r = &buffer.rows[row];
+        if (!r->chars || r->size <= 0)
             continue;
 
-        char *start =
-            buffer.rows[row].chars;
-
-        while (1)
+        size_t offset = 0;
+        while (offset < (size_t)r->size)
         {
-            char *match =
-                strstr(
-                    start,
-                    searchState.query
-                );
+            const char *match = findBytes(
+                r->chars + offset,
+                (size_t)r->size - offset,
+                searchState.query,
+                qLen
+            );
 
             if (!match)
                 break;
 
-            
-            if (isWholeWordMatch(
-                    buffer.rows[row].chars,
-                    match,
-                    (size_t)searchState.length))
+            int col = (int)(match - r->chars);
+            if (searchState.matchCount < SEARCH_MAX_MATCHES)
             {
-                if (searchState.matchCount < 256)
-                {
-                    int i = searchState.matchCount++;
-
-                    searchState.matchRows[i] = row;
-                    searchState.matchCols[i] =
-                        (int)(match - buffer.rows[row].chars);
-                }
+                int i = searchState.matchCount++;
+                searchState.matchRows[i] = row;
+                searchState.matchCols[i] = col;
             }
 
-            start = match + 1;
+            offset = (size_t)col + qLen;
         }
     }
+}
 
-    if (searchState.matchCount == 0)
+void performSearch(void)
+{
+    if (searchState.length <= 0 && searchState.query[0] != '\0')
+        searchState.length = (int)strlen(searchState.query);
+
+    if (searchState.length <= 0)
     {
-        editorSetStatusMessage(
-            "No matches found"
-        );
+        searchState.matchCount = 0;
+        searchState.currentMatch = 0;
         return;
     }
 
-    cursor.y =
-        searchState.matchRows[0];
+    scanMatches();
 
-    cursor.x =
-        searchState.matchCols[0];
+    if (searchState.matchCount == 0)
+    {
+        editorSetStatusMessage("No matches found");
+        return;
+    }
+
+    cursor.y = searchState.matchRows[0];
+    cursor.x = searchState.matchCols[0];
+    clampCursorToBuffer();
 
     scrollEditor();
 
     char status[64];
-
-    snprintf(
-        status,
-        sizeof(status),
-        "%d matches found",
-        searchState.matchCount
-    );
-
+    snprintf(status, sizeof(status), "%d matches found", searchState.matchCount);
     editorSetStatusMessage(status);
 
-    pluginTriggerEvent(
-        PLUGIN_EVENT_SEARCH
-    );
+    pluginTriggerEvent(PLUGIN_EVENT_SEARCH);
 }
 
 void nextMatch(void)
@@ -184,27 +200,16 @@ void nextMatch(void)
         return;
 
     searchState.currentMatch++;
-
-    if (searchState.currentMatch >=
-        searchState.matchCount)
-    {
+    if (searchState.currentMatch >= searchState.matchCount)
         searchState.currentMatch = 0;
-    }
 
-    cursor.y =
-        searchState.matchRows[
-            searchState.currentMatch
-        ];
-
-    cursor.x =
-        searchState.matchCols[
-            searchState.currentMatch
-        ];
+    cursor.y = searchState.matchRows[searchState.currentMatch];
+    cursor.x = searchState.matchCols[searchState.currentMatch];
+    clampCursorToBuffer();
 
     scrollEditor();
 
     char status[64];
-
     snprintf(
         status,
         sizeof(status),
@@ -212,7 +217,6 @@ void nextMatch(void)
         searchState.currentMatch + 1,
         searchState.matchCount
     );
-
     editorSetStatusMessage(status);
 }
 
@@ -222,27 +226,16 @@ void previousMatch(void)
         return;
 
     searchState.currentMatch--;
-
     if (searchState.currentMatch < 0)
-    {
-        searchState.currentMatch =
-            searchState.matchCount - 1;
-    }
+        searchState.currentMatch = searchState.matchCount - 1;
 
-    cursor.y =
-        searchState.matchRows[
-            searchState.currentMatch
-        ];
-
-    cursor.x =
-        searchState.matchCols[
-            searchState.currentMatch
-        ];
+    cursor.y = searchState.matchRows[searchState.currentMatch];
+    cursor.x = searchState.matchCols[searchState.currentMatch];
+    clampCursorToBuffer();
 
     scrollEditor();
 
     char status[64];
-
     snprintf(
         status,
         sizeof(status),
@@ -250,7 +243,6 @@ void previousMatch(void)
         searchState.currentMatch + 1,
         searchState.matchCount
     );
-
     editorSetStatusMessage(status);
 }
 
@@ -259,27 +251,16 @@ void replaceCurrentMatch(void)
     if (searchState.matchCount == 0 || searchState.currentMatch < 0 ||
         searchState.currentMatch >= searchState.matchCount)
     {
-        editorSetStatusMessage(
-            "Nothing to replace"
-        );
+        editorSetStatusMessage("Nothing to replace");
         return;
     }
 
-    int row =
-        searchState.matchRows[
-            searchState.currentMatch
-        ];
-
-    int col =
-        searchState.matchCols[
-            searchState.currentMatch
-        ];
+    int row = searchState.matchRows[searchState.currentMatch];
+    int col = searchState.matchCols[searchState.currentMatch];
 
     if (!buffer.rows || row < 0 || row >= buffer.numRows)
     {
-        editorSetStatusMessage(
-            "Nothing to replace"
-        );
+        editorSetStatusMessage("Nothing to replace");
         return;
     }
 
@@ -287,30 +268,40 @@ void replaceCurrentMatch(void)
     if (!r->chars)
         return;
 
-    int queryLen =
-        (int)strlen(
-            searchState.query
-        );
-    int repLen =
-        (int)strlen(
-            searchState.replacement
-        );
+    int queryLen = (searchState.length > 0)
+                       ? searchState.length
+                       : (int)strlen(searchState.query);
+    int repLen = (searchState.replacementLength > 0 || searchState.replacement[0] == '\0')
+                     ? searchState.replacementLength
+                     : (int)strlen(searchState.replacement);
 
-    if (queryLen <= 0 || col < 0 || col + queryLen > r->size)
+    if (queryLen <= 0 || col < 0 || col + queryLen > r->size ||
+        memcmp(r->chars + col, searchState.query, (size_t)queryLen) != 0)
     {
-        editorSetStatusMessage(
-            "Nothing to replace"
-        );
+        editorSetStatusMessage("Nothing to replace");
         return;
     }
 
     size_t newSize = (size_t)r->size - (size_t)queryLen + (size_t)repLen;
+    if (newSize > (size_t)INT_MAX)
+        return;
+
     char *newChars = malloc(newSize + 1);
     if (!newChars)
         return;
 
-    memcpy(newChars, r->chars, col);
-    memcpy(newChars + col, searchState.replacement, repLen);
+    recordReplaceUndo(
+        row,
+        col,
+        r->chars + col,
+        queryLen,
+        searchState.replacement,
+        repLen
+    );
+
+    memcpy(newChars, r->chars, (size_t)col);
+    if (repLen > 0)
+        memcpy(newChars + col, searchState.replacement, (size_t)repLen);
     memcpy(newChars + col + repLen, r->chars + col + queryLen, (size_t)(r->size - col - queryLen));
     newChars[newSize] = '\0';
 
@@ -324,17 +315,32 @@ void replaceCurrentMatch(void)
 
     buffer.modified = 1;
 
-    char status[320];
+    /* Position cursor after replaced token before refreshing matches. */
+    cursor.y = row;
+    cursor.x = col + repLen;
+    clampCursorToBuffer();
 
-    performSearch();
+    refreshSearchMatches();
 
+    char status[512];
     if (searchState.matchCount > 0)
     {
-        cursor.y =
-            searchState.matchRows[0];
-
-        cursor.x =
-            searchState.matchCols[0];
+        /* Advance to the first match at or after (row, col + repLen), wrapping if needed. */
+        int nextIdx = 0;
+        for (int i = 0; i < searchState.matchCount; i++)
+        {
+            int mr = searchState.matchRows[i];
+            int mc = searchState.matchCols[i];
+            if (mr > row || (mr == row && mc >= col + repLen))
+            {
+                nextIdx = i;
+                break;
+            }
+        }
+        searchState.currentMatch = nextIdx;
+        cursor.y = searchState.matchRows[nextIdx];
+        cursor.x = searchState.matchCols[nextIdx];
+        clampCursorToBuffer();
 
         scrollEditor();
 
@@ -348,11 +354,8 @@ void replaceCurrentMatch(void)
     }
     else
     {
-        snprintf(
-            status,
-            sizeof(status),
-            "All matches replaced"
-        );
+        scrollEditor();
+        snprintf(status, sizeof(status), "All matches replaced");
     }
 
     editorSetStatusMessage(status);
@@ -360,8 +363,15 @@ void replaceCurrentMatch(void)
 
 void refreshSearchMatches(void)
 {
+    if (searchState.length <= 0 && searchState.query[0] != '\0')
+        searchState.length = (int)strlen(searchState.query);
+
     if (searchState.length <= 0)
+    {
+        searchState.matchCount = 0;
+        searchState.currentMatch = 0;
         return;
+    }
 
     int savedX = cursor.x;
     int savedY = cursor.y;
@@ -375,49 +385,7 @@ void refreshSearchMatches(void)
         oldCol = searchState.matchCols[searchState.currentMatch];
     }
 
-    searchState.matchCount = 0;
-    searchState.currentMatch = 0;
-
-    for (int row = 0; row < buffer.numRows; row++)
-    {
-        if (!buffer.rows || !buffer.rows[row].chars)
-            continue;
-
-        char *start = buffer.rows[row].chars;
-
-        while (1)
-        {
-            char *match = strstr(start, searchState.query);
-            
-            
-            if (!match)
-                break;
-
-            if (isWholeWordMatch(
-                    buffer.rows[row].chars,
-                    match,
-                    (size_t)searchState.length))
-            {
-                if (searchState.matchCount < 256)
-                {
-                    searchState.matchRows[
-                        searchState.matchCount
-                    ] = row;
-
-                    searchState.matchCols[
-                        searchState.matchCount
-                    ] = (int)(
-                        match - buffer.rows[row].chars
-                    );
-
-                    searchState.matchCount++;
-                }
-            }
-
-            start = match + 1;
-        }
-    }
-
+    scanMatches();
 
     for (int i = 0; i < searchState.matchCount; i++)
     {
@@ -431,21 +399,25 @@ void refreshSearchMatches(void)
 
     cursor.x = savedX;
     cursor.y = savedY;
+    clampCursorToBuffer();
 }
 
 int replaceAllMatches(void)
 {
-    if (searchState.length <= 0)
+    if (searchState.length <= 0 && searchState.query[0] != '\0')
+        searchState.length = (int)strlen(searchState.query);
+
+    if (searchState.length <= 0 || !buffer.rows || buffer.numRows <= 0)
     {
-        editorSetStatusMessage(
-            "Nothing to replace"
-        );
+        editorSetStatusMessage("Nothing to replace");
         return 0;
     }
 
     int replacements = 0;
     size_t qLen = (size_t)searchState.length;
-    size_t repLen = strlen(searchState.replacement);
+    size_t repLen = (searchState.replacementLength > 0 || searchState.replacement[0] == '\0')
+                        ? (size_t)searchState.replacementLength
+                        : strlen(searchState.replacement);
 
     for (int row = 0; row < buffer.numRows; row++)
     {
@@ -453,27 +425,37 @@ int replaceAllMatches(void)
         if (!r->chars || r->size <= 0)
             continue;
 
-        int rowMatches = 0;
-        const char *p = r->chars;
-        while ((p = strstr(p, searchState.query)) != NULL)
+        size_t rowMatches = 0;
+        size_t scanOff = 0;
+        while (scanOff < (size_t)r->size)
         {
-            if (isWholeWordMatch(r->chars, p, qLen))
-            {
-                rowMatches++;
-                p += qLen;
-            }
-            else
-            {
-                p += 1;
-            }
+            const char *m = findBytes(r->chars + scanOff, (size_t)r->size - scanOff, searchState.query, qLen);
+            if (!m)
+                break;
+            rowMatches++;
+            scanOff = (size_t)(m - r->chars) + qLen;
         }
 
         if (rowMatches == 0)
             continue;
 
-        size_t extraPerMatch = (repLen > qLen) ? (repLen - qLen) : 0;
-        size_t newAlloc = (size_t)r->size + (size_t)rowMatches * extraPerMatch + 1;
-        char *newChars = malloc(newAlloc);
+        size_t newLenEstimate = (size_t)r->size;
+        if (repLen >= qLen)
+        {
+            size_t delta = repLen - qLen;
+            if (delta > 0 && rowMatches > ((size_t)INT_MAX - (size_t)r->size) / delta)
+                continue;
+            newLenEstimate += rowMatches * delta;
+        }
+        else
+        {
+            newLenEstimate -= rowMatches * (qLen - repLen);
+        }
+
+        if (newLenEstimate > (size_t)INT_MAX - 1)
+            continue;
+
+        char *newChars = malloc(newLenEstimate + 1);
         if (!newChars)
             continue;
 
@@ -481,7 +463,7 @@ int replaceAllMatches(void)
         size_t srcIdx = 0;
         while (srcIdx < (size_t)r->size)
         {
-            char *m = strstr(r->chars + srcIdx, searchState.query);
+            const char *m = findBytes(r->chars + srcIdx, (size_t)r->size - srcIdx, searchState.query, qLen);
             if (!m)
             {
                 size_t tail = (size_t)r->size - srcIdx;
@@ -490,23 +472,30 @@ int replaceAllMatches(void)
                 break;
             }
 
-            if (isWholeWordMatch(r->chars, m, qLen))
+            size_t prefixLen = (size_t)(m - (r->chars + srcIdx));
+            if (prefixLen > 0)
             {
-                size_t prefixLen = (size_t)(m - (r->chars + srcIdx));
                 memcpy(newChars + newLen, r->chars + srcIdx, prefixLen);
                 newLen += prefixLen;
+            }
+
+            recordReplaceUndo(
+                row,
+                (int)newLen,
+                m,
+                (int)qLen,
+                searchState.replacement,
+                (int)repLen
+            );
+
+            if (repLen > 0)
+            {
                 memcpy(newChars + newLen, searchState.replacement, repLen);
                 newLen += repLen;
-                srcIdx = (size_t)(m - r->chars) + qLen;
-                replacements++;
             }
-            else
-            {
-                size_t copyLen = (size_t)(m - (r->chars + srcIdx)) + 1;
-                memcpy(newChars + newLen, r->chars + srcIdx, copyLen);
-                newLen += copyLen;
-                srcIdx += copyLen;
-            }
+
+            srcIdx = (size_t)(m - r->chars) + qLen;
+            replacements++;
         }
 
         newChars[newLen] = '\0';
@@ -524,15 +513,13 @@ int replaceAllMatches(void)
         buffer.modified = 1;
         refreshSearchMatches();
     }
+    else
+    {
+        clampCursorToBuffer();
+    }
 
     char status[64];
-    snprintf(
-        status,
-        sizeof(status),
-        "%d replacements made",
-        replacements
-    );
-
+    snprintf(status, sizeof(status), "%d replacements made", replacements);
     editorSetStatusMessage(status);
 
     return replacements;

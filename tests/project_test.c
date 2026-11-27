@@ -35,7 +35,8 @@ static void writeProjectConfig(const char *root)
           "task.fail = false\n"
 #endif
           "unknown = ignored\n", file);
-    assert(fclose(file) == 0);
+    int closeRes = fclose(file);
+    assert(closeRes == 0);
 }
 
 int main(void)

@@ -72,35 +72,27 @@ static int parseProjectFile(FILE *file, ProjectConfig *project)
             ProjectTask *task;
 
             if (*taskName == '\0' || project->taskCount >= PROJECT_MAX_TASKS)
-                return 0;
+                continue;
 
             task = &project->tasks[project->taskCount];
             if (!copyValue(task->name, sizeof(task->name), taskName) ||
                 !copyValue(task->command, sizeof(task->command), value))
             {
-                return 0;
+                continue;
             }
 
             project->taskCount++;
         }
-        else if (strcmp(key, "name") == 0 &&
-            !copyValue(project->name, sizeof(project->name), value))
-            return 0;
-        else if (strcmp(key, "type") == 0 &&
-                 !copyValue(project->type, sizeof(project->type), value))
-            return 0;
-        else if (strcmp(key, "build") == 0 &&
-                 !copyValue(project->buildCommand,
-                            sizeof(project->buildCommand), value))
-            return 0;
-        else if (strcmp(key, "run") == 0 &&
-                 !copyValue(project->runCommand,
-                            sizeof(project->runCommand), value))
-            return 0;
-        else if (strcmp(key, "test") == 0 &&
-                 !copyValue(project->testCommand,
-                            sizeof(project->testCommand), value))
-            return 0;
+        else if (strcmp(key, "name") == 0)
+            copyValue(project->name, sizeof(project->name), value);
+        else if (strcmp(key, "type") == 0)
+            copyValue(project->type, sizeof(project->type), value);
+        else if (strcmp(key, "build") == 0)
+            copyValue(project->buildCommand, sizeof(project->buildCommand), value);
+        else if (strcmp(key, "run") == 0)
+            copyValue(project->runCommand, sizeof(project->runCommand), value);
+        else if (strcmp(key, "test") == 0)
+            copyValue(project->testCommand, sizeof(project->testCommand), value);
     }
 
     return ferror(file) ? 0 : 1;
@@ -243,10 +235,46 @@ void projectParseDiagnostics(void)
     }
 }
 
+static int escapeDoubleQuoted(const char *src, char *dst, size_t dstSize)
+{
+    size_t j = 0;
+    if (!src || !dst || dstSize == 0)
+        return 0;
+    for (size_t i = 0; src[i] != '\0'; i++)
+    {
+        unsigned char c = (unsigned char)src[i];
+#ifdef _WIN32
+        if (c == '"' || c == '\r' || c == '\n')
+            return 0;
+        if (j + 1 >= dstSize)
+            return 0;
+        dst[j++] = (char)c;
+#else
+        if (c == '"' || c == '\\' || c == '$' || c == '`')
+        {
+            if (j + 2 >= dstSize)
+                return 0;
+            dst[j++] = '\\';
+            dst[j++] = (char)c;
+        }
+        else
+        {
+            if (j + 1 >= dstSize)
+                return 0;
+            dst[j++] = (char)c;
+        }
+#endif
+    }
+    dst[j] = '\0';
+    return 1;
+}
+
 static int runProjectCommand(const char *commandText)
 {
-    char command[PROJECT_COMMAND_MAX + PROJECT_PATH_MAX + 64];
+    char command[PROJECT_COMMAND_MAX + PROJECT_PATH_MAX * 2 + 128];
     char outputPath[PROJECT_PATH_MAX + 32];
+    char safeRoot[PROJECT_PATH_MAX * 2];
+    char safeOutput[PROJECT_PATH_MAX * 2 + 64];
     char output[PROJECT_OUTPUT_MAX];
     FILE *outputFile;
     size_t outputLength = 0;
@@ -272,14 +300,22 @@ static int runProjectCommand(const char *commandText)
         return 0;
     }
 
+    if (!escapeDoubleQuoted(currentProject.rootPath, safeRoot, sizeof(safeRoot)) ||
+        !escapeDoubleQuoted(outputPath, safeOutput, sizeof(safeOutput)))
+    {
+        const char message[] = "Invalid characters in project path\n";
+        setProjectOutput(message, strlen(message), -1);
+        return 0;
+    }
+
 #ifdef _WIN32
     length = snprintf(command, sizeof(command),
                       "cd /d \"%s\" && (%s) > \"%s\" 2>&1",
-                      currentProject.rootPath, commandText, outputPath);
+                      safeRoot, commandText, safeOutput);
 #else
     length = snprintf(command, sizeof(command),
                       "cd \"%s\" && (%s) > \"%s\" 2>&1",
-                      currentProject.rootPath, commandText, outputPath);
+                      safeRoot, commandText, safeOutput);
 #endif
 
     if (length < 0 || (size_t)length >= sizeof(command))

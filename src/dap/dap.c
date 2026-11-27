@@ -202,6 +202,13 @@ int dapRemoveBreakpoint(const char *file, int line)
     return 0;
 }
 
+static int dapFilesMatch(const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    return strcmp(a, b) == 0;
+}
+
 int dapHasBreakpoint(const char *file, int line)
 {
     if (!file || line <= 0)
@@ -209,8 +216,7 @@ int dapHasBreakpoint(const char *file, int line)
 
     for (int i = 0; i < breakpointCount; i++)
     {
-        if (breakpoints[i].line == line &&
-            (strcmp(breakpoints[i].file, file) == 0 || strstr(breakpoints[i].file, file) || strstr(file, breakpoints[i].file)))
+        if (breakpoints[i].line == line && dapFilesMatch(breakpoints[i].file, file))
         {
             return breakpoints[i].enabled ? 1 : 0;
         }
@@ -241,7 +247,7 @@ int dapGutterStatus(const char *file, int line)
     int isExec = (dapState == DAP_STATE_PAUSED &&
                   currentExecLine == line &&
                   file && currentExecFile[0] &&
-                  (strcmp(currentExecFile, file) == 0 || strstr(currentExecFile, file) || strstr(file, currentExecFile)));
+                  dapFilesMatch(currentExecFile, file));
 
     if (hasBp && isExec)
         return DAP_GUTTER_BREAK_AND_EXEC;
@@ -335,27 +341,30 @@ int dapContinue(void)
     if (dapState != DAP_STATE_PAUSED)
         return 0;
 
-    /* Search for next breakpoint */
-    int hitBp = 0;
+    /* Search for next enabled breakpoint in currentExecFile */
+    int bestIdx = -1;
     for (int i = 0; i < breakpointCount; i++)
     {
-        if (breakpoints[i].enabled && breakpoints[i].line > currentExecLine)
+        if (breakpoints[i].enabled &&
+            dapFilesMatch(breakpoints[i].file, currentExecFile) &&
+            breakpoints[i].line > currentExecLine)
         {
-            currentExecLine = breakpoints[i].line;
-            currentStopReason = DAP_STOP_BREAKPOINT;
-            breakpoints[i].hitCount++;
-            hitBp = 1;
-            break;
+            if (bestIdx < 0 || breakpoints[i].line < breakpoints[bestIdx].line)
+                bestIdx = i;
         }
     }
 
-    if (!hitBp)
+    if (bestIdx < 0)
     {
         /* Hit end of program */
         dapStopSession();
         editorSetStatusMessage("Process exited with code 0");
         return 1;
     }
+
+    currentExecLine = breakpoints[bestIdx].line;
+    currentStopReason = DAP_STOP_BREAKPOINT;
+    breakpoints[bestIdx].hitCount++;
 
     stackFrames[0].line = currentExecLine;
     char msg[128];

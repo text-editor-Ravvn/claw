@@ -7,6 +7,9 @@
 
 char *trimWhitespace(char *str)
 {
+    if (!str)
+        return NULL;
+
     /* Skip leading whitespace. */
     while (*str && isspace((unsigned char)*str))
         str++;
@@ -27,6 +30,9 @@ char *trimWhitespace(char *str)
 
 int parseBool(const char *str)
 {
+    if (!str)
+        return 0;
+
     if (strcasecmp(str, "true") == 0)
         return 1;
 
@@ -78,4 +84,3 @@ ssize_t getline(char **lineptr, size_t *n, FILE *stream)
     return (ssize_t)pos;
 }
 #endif
-

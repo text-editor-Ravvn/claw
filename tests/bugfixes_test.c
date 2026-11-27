@@ -4,18 +4,31 @@
 #include <string.h>
 #include <assert.h>
 
+#include <unistd.h>
 #include "buffer.h"
+#include "buffer_manager.h"
 #include "cursor.h"
 #include "history.h"
 #include "search.h"
 #include "viewport.h"
 #include "config.h"
 #include "fileio.h"
+#include "input.h"
+#include "boost.h"
+#include "os.h"
+#include "plan.h"
+#include "package.h"
+#include "split.h"
 
 extern Buffer buffer;
 extern Cursor cursor;
 extern Viewport viewport;
 extern SearchState searchState;
+
+char *currentFile = NULL;
+SplitLayout splitLayout = {0};
+void highlightInit(void) {}
+void gitRefreshStatus(const char *file) { (void)file; }
 
 /* Stubs for standalone testing */
 static char lastStatusMsg[256];
@@ -40,7 +53,7 @@ int splitIsActive(void)
     return 0;
 }
 
-void *splitGetActivePane(void)
+EditorPane *splitGetActivePane(void)
 {
     return NULL;
 }
@@ -221,6 +234,20 @@ void test_search_operator_and_symbol_matching(void)
     performSearch();
     assert(searchState.matchCount == 1);
     assert(searchState.matchCols[0] == 25);
+
+    /* 6. Substring match inside identifier "arr" -> "ar" */
+    snprintf(searchState.query, sizeof(searchState.query), "ar");
+    searchState.length = strlen(searchState.query);
+    performSearch();
+    assert(searchState.matchCount == 1);
+    assert(searchState.matchCols[0] == 22);
+
+    /* 7. Substring spanning spaces and punctuation "b + c" */
+    snprintf(searchState.query, sizeof(searchState.query), "b + c");
+    searchState.length = strlen(searchState.query);
+    performSearch();
+    assert(searchState.matchCount == 1);
+    assert(searchState.matchCols[0] == 11);
 
     /* Replace -> with --> */
     snprintf(searchState.query, sizeof(searchState.query), "->");
@@ -414,6 +441,365 @@ void test_vertical_scroll_underflow_and_bounds(void)
     printf("  -> Vertical scroll underflow and bounds test PASSED.\n");
 }
 
+void test_substring_replace_all(void)
+{
+    printf("[11/12] Testing replaceAllMatches() on substrings, operators & non-whole words...\n");
+
+    bufferInit();
+    /* Set up test text */
+    free(buffer.rows[0].chars);
+    buffer.rows[0].chars = strdup("int arr[10]; int target_var = 5; p->val = calculate(a->x);");
+    buffer.rows[0].size = strlen(buffer.rows[0].chars);
+
+    /* 1. Replace substring 'ar' with 'xx' */
+    snprintf(searchState.query, sizeof(searchState.query), "ar");
+    searchState.length = strlen(searchState.query);
+    snprintf(searchState.replacement, sizeof(searchState.replacement), "xx");
+    searchState.replacementLength = strlen(searchState.replacement);
+
+    int count = replaceAllMatches();
+    assert(count == 3); /* 'ar' in 'arr', 'target', and 'var' */
+    assert(strstr(buffer.rows[0].chars, "xxr[10]") != NULL);
+    assert(strstr(buffer.rows[0].chars, "txxget_vxx") != NULL);
+
+    /* 2. Replace operator '->' with '.' */
+    snprintf(searchState.query, sizeof(searchState.query), "->");
+    searchState.length = strlen(searchState.query);
+    snprintf(searchState.replacement, sizeof(searchState.replacement), ".");
+    searchState.replacementLength = strlen(searchState.replacement);
+
+    count = replaceAllMatches();
+    assert(count == 2);
+    assert(strstr(buffer.rows[0].chars, "p.val") != NULL);
+    assert(strstr(buffer.rows[0].chars, "a.x") != NULL);
+
+    bufferFree();
+    clearSearchResults();
+    printf("  -> Substring and operator replaceAllMatches test PASSED.\n");
+}
+
+void test_text_selection_and_operations(void)
+{
+    printf("[12/12] Testing Text Selection and Deletion...\n");
+
+    bufferInit();
+    free(buffer.rows[0].chars);
+    buffer.rows[0].chars = strdup("Hello Beautiful World");
+    buffer.rows[0].size = strlen(buffer.rows[0].chars);
+
+    /* Test single line selection */
+    selectionClear();
+    assert(!selectionIsActive());
+
+    cursor.x = 6;
+    cursor.y = 0;
+    selectionStart();
+
+    cursor.x = 16;
+    selectionUpdate();
+    assert(selectionIsActive());
+    assert(selectionContains(0, 6));
+    assert(selectionContains(0, 15));
+    assert(!selectionContains(0, 5));
+    assert(!selectionContains(0, 16));
+
+    /* Test deletion of selected range "Beautiful " */
+    selectionDelete();
+    assert(!selectionIsActive());
+    assert(strcmp(buffer.rows[0].chars, "Hello World") == 0);
+    assert(cursor.x == 6);
+    assert(cursor.y == 0);
+
+    /* Test multi-line selection deletion */
+    insertNewLine();
+    insertChar('A');
+    insertChar('B');
+    insertChar('C');
+    assert(buffer.numRows == 2);
+
+    /* Select from line 0 col 5 to line 1 col 2 */
+    cursor.x = 5;
+    cursor.y = 0;
+    selectionStart();
+    cursor.x = 2;
+    cursor.y = 1;
+    selectionUpdate();
+    assert(selectionIsActive());
+    assert(selectionContains(0, 5));
+    assert(selectionContains(1, 0));
+    assert(selectionContains(1, 1));
+    assert(!selectionContains(1, 2));
+
+    selectionDelete();
+    assert(!selectionIsActive());
+    assert(buffer.numRows == 1);
+    assert(strcmp(buffer.rows[0].chars, "HelloCWorld") == 0);
+
+    bufferFree();
+    selectionClear();
+    printf("  -> Text Selection and deletion tests PASSED.\n");
+}
+
+static KeyEvent readKeyFromSeq(const char *seq)
+{
+    int fds[2];
+    assert(pipe(fds) == 0);
+    int savedStdin = dup(STDIN_FILENO);
+    assert(savedStdin >= 0);
+    assert(dup2(fds[0], STDIN_FILENO) >= 0);
+    close(fds[0]);
+
+    size_t len = strlen(seq);
+    assert(write(fds[1], seq, len) == (ssize_t)len);
+    close(fds[1]);
+
+    KeyEvent ev = readKey();
+
+    assert(dup2(savedStdin, STDIN_FILENO) >= 0);
+    close(savedStdin);
+    return ev;
+}
+
+void test_csi_readkey_ctrl_and_shift_arrows(void)
+{
+    printf("[13/21] Testing CSI readKey Ctrl+Arrow & Shift+Arrow decoding...\n");
+
+    KeyEvent ev = readKeyFromSeq("\033[1;5D");
+    assert(ev.key == ARROW_LEFT && (ev.modifiers & MOD_CTRL));
+    ev = readKeyFromSeq("\033[1;5C");
+    assert(ev.key == ARROW_RIGHT && (ev.modifiers & MOD_CTRL));
+    ev = readKeyFromSeq("\033[1;5A");
+    assert(ev.key == ARROW_UP && (ev.modifiers & MOD_CTRL));
+    ev = readKeyFromSeq("\033[1;5B");
+    assert(ev.key == ARROW_DOWN && (ev.modifiers & MOD_CTRL));
+
+    ev = readKeyFromSeq("\033[1;2D");
+    assert(ev.key == ARROW_LEFT && (ev.modifiers & MOD_SHIFT));
+    ev = readKeyFromSeq("\033[1;2C");
+    assert(ev.key == ARROW_RIGHT && (ev.modifiers & MOD_SHIFT));
+    ev = readKeyFromSeq("\033[1;2A");
+    assert(ev.key == ARROW_UP && (ev.modifiers & MOD_SHIFT));
+    ev = readKeyFromSeq("\033[1;2B");
+    assert(ev.key == ARROW_DOWN && (ev.modifiers & MOD_SHIFT));
+
+    ev = readKeyFromSeq("\033[1;2H");
+    assert(ev.key == HOME_KEY && (ev.modifiers & MOD_SHIFT));
+    ev = readKeyFromSeq("\033[1;2F");
+    assert(ev.key == END_KEY && (ev.modifiers & MOD_SHIFT));
+
+    printf("  -> CSI readKey Ctrl/Shift arrow tests PASSED.\n");
+}
+
+void test_selection_delete_and_undo(void)
+{
+    printf("[14/21] Testing selectionDelete + Undo integrity...\n");
+
+    bufferInit();
+    historyInit();
+    free(buffer.rows[0].chars);
+    buffer.rows[0].chars = strdup("Hello World");
+    buffer.rows[0].size = (int)strlen("Hello World");
+
+    cursor.y = 0;
+    cursor.x = 5;
+    selectionStart();
+    cursor.x = 11;
+    selectionUpdate();
+    assert(selectionIsActive());
+
+    selectionDelete();
+    assert(!selectionIsActive());
+    assert(strcmp(buffer.rows[0].chars, "Hello") == 0);
+
+    for (int i = 0; i < 6; i++)
+        historyUndo();
+    assert(strcmp(buffer.rows[0].chars, "Hello World") == 0);
+
+    bufferFree();
+    selectionClear();
+    printf("  -> selectionDelete + Undo test PASSED.\n");
+}
+
+void test_move_cursor_up_down_oob_clamping(void)
+{
+    printf("[15/21] Testing moveCursorUp/Down OOB clamping...\n");
+
+    bufferInit();
+    free(buffer.rows[0].chars);
+    buffer.rows[0].chars = strdup("0123456789");
+    buffer.rows[0].size = 10;
+    insertNewLine();
+    /* Row 1 is empty */
+    cursor.y = 1;
+    cursor.x = 0;
+    moveCursorUp();
+    assert(cursor.y == 0);
+
+    /* Place cursor beyond row 1 length and move down */
+    cursor.y = 0;
+    cursor.x = 999;
+    moveCursorDown();
+    assert(cursor.y == 1);
+    assert(cursor.x >= 0 && cursor.x <= buffer.rows[1].size);
+
+    /* Move down at last row should clamp cleanly */
+    moveCursorDown();
+    assert(cursor.y == 1);
+    assert(cursor.x >= 0 && cursor.x <= buffer.rows[1].size);
+
+    /* Move up at row 0 with negative/OOB y should clamp cleanly */
+    cursor.y = -5;
+    cursor.x = -3;
+    moveCursorUp();
+    assert(cursor.y >= 0 && cursor.y < buffer.numRows);
+    assert(cursor.x >= 0 && cursor.x <= buffer.rows[cursor.y].size);
+
+    bufferFree();
+    printf("  -> moveCursorUp/Down OOB clamping test PASSED.\n");
+}
+
+void test_search_empty_refresh_and_replace_regression(void)
+{
+    printf("[16/21] Testing replaceCurrentMatch/replaceAllMatches & empty refreshSearchMatches...\n");
+
+    bufferInit();
+    free(buffer.rows[0].chars);
+    buffer.rows[0].chars = strdup("foo bar foo");
+    buffer.rows[0].size = (int)strlen("foo bar foo");
+
+    snprintf(searchState.query, sizeof(searchState.query), "foo");
+    searchState.length = 3;
+    refreshSearchMatches();
+    assert(searchState.matchCount == 2);
+
+    /* Empty query must clear matches */
+    searchState.query[0] = '\0';
+    searchState.length = 0;
+    refreshSearchMatches();
+    assert(searchState.matchCount == 0);
+
+    /* Restore query and test replaceCurrentMatch + replaceAllMatches */
+    snprintf(searchState.query, sizeof(searchState.query), "foo");
+    searchState.length = 3;
+    snprintf(searchState.replacement, sizeof(searchState.replacement), "baz");
+    searchState.replacementLength = 3;
+    refreshSearchMatches();
+    assert(searchState.matchCount == 2);
+    searchState.currentMatch = 0;
+    replaceCurrentMatch();
+    assert(strcmp(buffer.rows[0].chars, "baz bar foo") == 0);
+    assert(replaceAllMatches() == 1);
+    assert(strcmp(buffer.rows[0].chars, "baz bar baz") == 0);
+
+    bufferFree();
+    clearSearchResults();
+    printf("  -> Empty refreshSearchMatches & replace tests PASSED.\n");
+}
+
+void test_buffer_manager_free_all_no_uaf(void)
+{
+    printf("[17/21] Testing bufferManagerFreeAll no-UAF...\n");
+
+    bufferInit();
+    bufferManagerInit();
+    int b1 = bufferManagerNew("one.c");
+    int b2 = bufferManagerNew("two.c");
+    assert(b1 >= 0 && b2 >= 0);
+    assert(bufferManagerCount() >= 2);
+
+    bufferManagerFreeAll();
+    assert(bufferManagerCount() == 0);
+    /* Calling a second time must be safe and not UAF */
+    bufferManagerFreeAll();
+    assert(bufferManagerCount() == 0);
+
+    bufferFree();
+    printf("  -> bufferManagerFreeAll no-UAF test PASSED.\n");
+}
+
+void test_boost_compress_and_arena_regression(void)
+{
+    printf("[18/21] Testing boostCompressAnsi & boostArenaAlloc...\n");
+
+    boostInit();
+    boostArenaReset();
+
+    const char *ansi = "\033[31m\033[31mHi\033[0m";
+    char dst[64];
+    size_t outLen = boostCompressAnsi(ansi, dst, sizeof(dst));
+    assert(outLen > 0 && outLen < strlen(ansi));
+    assert(strstr(dst, "Hi") != NULL);
+
+    void *p1 = boostArenaAlloc(128);
+    void *p2 = boostArenaAlloc(256);
+    assert(p1 != NULL && p2 != NULL && p1 != p2);
+    /* Oversized allocation must safely return NULL rather than overflow */
+    void *pBig = boostArenaAlloc(BOOST_ARENA_SIZE + 1024);
+    assert(pBig == NULL);
+
+    boostShutdown();
+    printf("  -> boostCompressAnsi & boostArenaAlloc test PASSED.\n");
+}
+
+void test_os_verify_self_hosting_regression(void)
+{
+    printf("[19/21] Testing osVerifySelfHosting...\n");
+
+    osInit();
+    int sh = osVerifySelfHosting();
+    assert(sh == 0 || sh == 1);
+    OsDiagnostics diag = osGetDiagnostics();
+    assert(diag.osName[0] != '\0');
+    osShutdown();
+
+    printf("  -> osVerifySelfHosting test PASSED (selfHosting=%d).\n", sh);
+}
+
+void test_plan_load_empty_fields_regression(void)
+{
+    printf("[20/21] Testing planLoad empty fields handling...\n");
+
+    const char *tmpPlan = "/tmp/claw_bugfix_plan_test.conf";
+    FILE *f = fopen(tmpPlan, "w");
+    assert(f != NULL);
+    /* Goal line with empty cat, prio, status, milestone, assignee, description */
+    fprintf(f, "GOAL-1|TitleOnly||||25|||\n");
+    fclose(f);
+
+    planInit();
+    int loaded = planLoad(tmpPlan);
+    assert(loaded == 1);
+    assert(planGetGoalCount() == 1);
+    const PlanGoal *g = planGetGoal(0);
+    assert(g != NULL);
+    assert(strcmp(g->title, "TitleOnly") == 0);
+    assert(g->description[0] == '\0');
+    assert(g->progress == 25);
+    planShutdown();
+    remove(tmpPlan);
+
+    printf("  -> planLoad empty fields test PASSED.\n");
+}
+
+void test_package_extract_empty_signature_rejection(void)
+{
+    printf("[21/21] Testing packageExtractArchive empty-signature rejection...\n");
+
+    const char *pkgPath = "/tmp/claw_bugfix_empty_sig.clawpkg";
+    const char *outDir = "/tmp/claw_bugfix_pkg_out";
+    FILE *f = fopen(pkgPath, "w");
+    assert(f != NULL);
+    fprintf(f, "CLAWPKG1\n");
+    fprintf(f, "{\"name\":\"evil\",\"version\":\"1.0.0\",\"signature\":\"\"}\n");
+    fclose(f);
+
+    int rc = packageExtractArchive(pkgPath, outDir, "expected-secret-key");
+    assert(rc == 0);
+    remove(pkgPath);
+
+    printf("  -> packageExtractArchive empty-signature rejection test PASSED.\n");
+}
+
 int main(void)
 {
     printf("==================================================\n");
@@ -430,6 +816,17 @@ int main(void)
     test_fileio_and_search_refresh_safety();
     test_comment_toggle_search_refresh();
     test_vertical_scroll_underflow_and_bounds();
+    test_substring_replace_all();
+    test_text_selection_and_operations();
+    test_csi_readkey_ctrl_and_shift_arrows();
+    test_selection_delete_and_undo();
+    test_move_cursor_up_down_oob_clamping();
+    test_search_empty_refresh_and_replace_regression();
+    test_buffer_manager_free_all_no_uaf();
+    test_boost_compress_and_arena_regression();
+    test_os_verify_self_hosting_regression();
+    test_plan_load_empty_fields_regression();
+    test_package_extract_empty_signature_rejection();
 
     printf("==================================================\n");
     printf("        ALL BUG FIX TESTS PASSED!                 \n");

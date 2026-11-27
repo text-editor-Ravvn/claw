@@ -400,12 +400,24 @@ void gitDiffViewerOpen(const char *filename, int staged)
                    diffBuffer,
                    sizeof(diffBuffer));
 
-    char *savePtr = NULL;
-    char *line = strtok_r(diffBuffer, "\n", &savePtr);
-    while (line && gitDiffView.lineCount < GIT_MAX_DIFF_LINES)
+    char *cursor = diffBuffer;
+    while (*cursor != '\0' && gitDiffView.lineCount < GIT_MAX_DIFF_LINES)
     {
+        char *line = cursor;
+        char *nl = strchr(cursor, '\n');
+        if (nl)
+        {
+            *nl = '\0';
+            cursor = nl + 1;
+        }
+        else
+        {
+            cursor += strlen(cursor);
+        }
+        size_t len = strlen(line);
+        if (len > 0 && line[len - 1] == '\r')
+            line[len - 1] = '\0';
         gitDiffView.lines[gitDiffView.lineCount++] = strdup(line);
-        line = strtok_r(NULL, "\n", &savePtr);
     }
 
     editorSetStatusMessage("Git Diff Viewer opened");
@@ -619,6 +631,13 @@ void gitLogViewerHandleKey(int key, int modifiers)
             gitLogView.showingDetails = 0;
             return;
         }
+        int totalLines = 1;
+        for (const char *p = gitLogView.detailsBuffer; *p; p++)
+        {
+            if (*p == '\n') totalLines++;
+        }
+        int maxScroll = totalLines > viewRows ? totalLines - viewRows : 0;
+
         if (key == ARROW_UP || key == 'k')
         {
             if (gitLogView.detailsScroll > 0)
@@ -627,7 +646,8 @@ void gitLogViewerHandleKey(int key, int modifiers)
         }
         if (key == ARROW_DOWN || key == 'j')
         {
-            gitLogView.detailsScroll++;
+            if (gitLogView.detailsScroll < maxScroll)
+                gitLogView.detailsScroll++;
             return;
         }
         if (key == PAGE_UP)
@@ -639,6 +659,7 @@ void gitLogViewerHandleKey(int key, int modifiers)
         if (key == PAGE_DOWN)
         {
             gitLogView.detailsScroll += viewRows;
+            if (gitLogView.detailsScroll > maxScroll) gitLogView.detailsScroll = maxScroll;
             return;
         }
         return;
@@ -701,13 +722,27 @@ void gitLogViewerDraw(void)
         char copyBuf[8192];
         snprintf(copyBuf, sizeof(copyBuf), "%s", gitLogView.detailsBuffer);
 
-        char *savePtr = NULL;
-        char *line = strtok_r(copyBuf, "\n", &savePtr);
+        char *cursor = copyBuf;
         int curLine = 0;
         int printed = 0;
 
-        while (line && printed < displayRows)
+        while (*cursor != '\0' && printed < displayRows)
         {
+            char *line = cursor;
+            char *nl = strchr(cursor, '\n');
+            if (nl)
+            {
+                *nl = '\0';
+                cursor = nl + 1;
+            }
+            else
+            {
+                cursor += strlen(cursor);
+            }
+            size_t len = strlen(line);
+            if (len > 0 && line[len - 1] == '\r')
+                line[len - 1] = '\0';
+
             if (curLine >= gitLogView.detailsScroll)
             {
                 if (strncmp(line, "+", 1) == 0 && strncmp(line, "+++", 3) != 0)
@@ -722,7 +757,6 @@ void gitLogViewerDraw(void)
                 printed++;
             }
             curLine++;
-            line = strtok_r(NULL, "\n", &savePtr);
         }
 
         while (printed < displayRows)
