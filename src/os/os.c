@@ -12,6 +12,10 @@
 
 #include "os.h"
 
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
+
 OsDashboardState osUI = {0, ""};
 
 int osInit(void)
@@ -56,9 +60,45 @@ OsDiagnostics osGetDiagnostics(void)
     if (pages > 0 && pageSize > 0)
         diag.totalMemoryMb = (long long)((pages / 1024) * (pageSize / 1024));
 
+    #ifdef __APPLE__
+    /*
+     * macOS: Retrieve free and inactive memory pages
+     * using the Mach virtual memory API.
+     */
+    vm_statistics64_data_t vmStats;
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+
+    kern_return_t result = host_statistics64(
+        mach_host_self(),
+        HOST_VM_INFO64,
+        (host_info64_t)&vmStats,
+        &count
+    );
+
+    if (result == KERN_SUCCESS && pageSize > 0)
+    {
+        unsigned long long availablePages =
+            (unsigned long long)vmStats.free_count +
+            (unsigned long long)vmStats.inactive_count;
+
+        diag.freeMemoryMb =
+            (long long)((availablePages * (unsigned long long)pageSize)
+                        / (1024ULL * 1024ULL));
+    }
+
+#elif defined(__linux__)
+
     long availPages = sysconf(_SC_AVPHYS_PAGES);
+
     if (availPages > 0 && pageSize > 0)
-        diag.freeMemoryMb = (long long)((availPages / 1024) * (pageSize / 1024));
+    {
+        diag.freeMemoryMb =
+            (long long)(((unsigned long long)availPages *
+                         (unsigned long long)pageSize)
+                        / (1024ULL * 1024ULL));
+    }
+
+#endif
 #else
     SYSTEM_INFO sysInfo;
     GetSystemInfo(&sysInfo);

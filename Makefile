@@ -1,6 +1,6 @@
 CC ?= gcc
 TARGET = claw
-CPPFLAGS += -Iinclude -D_POSIX_C_SOURCE=200809L
+CPPFLAGS += -Iinclude -D_DARWIN_C_SOURCE -D_POSIX_C_SOURCE=200809L
 CFLAGS ?= -Wall -Wextra -std=c11 -g
 override CFLAGS += $(CPPFLAGS)
 SANITIZER_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer
